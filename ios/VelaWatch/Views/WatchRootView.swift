@@ -35,8 +35,9 @@ struct WatchRootView: View {
     }
 }
 
-/// Not on a boat: say why, plainly.
+/// Not on a boat: say why, plainly. Off on purpose gets the button back on.
 private struct WaitingView: View {
+    @EnvironmentObject private var phone: PhoneLink
     let state: WatchState?
     let isReachable: Bool
 
@@ -46,6 +47,9 @@ private struct WaitingView: View {
         }
         if !isReachable {
             return ("iPhone out of reach", "Vela is not running on it, or it is too far away.", "iphone.slash")
+        }
+        if state?.isOff == true {
+            return ("Vela is off", state?.wantedBoat.map { "Not on \($0)." } ?? "Not on the intercom.", "power")
         }
         if state?.needsOpening == true {
             return ("Open Vela on the iPhone", "It cannot use the microphone until it has been opened once.", "iphone")
@@ -69,6 +73,16 @@ private struct WaitingView: View {
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
+            if state?.isOff == true {
+                Button { phone.send(.power) } label: {
+                    Label("Turn on", systemImage: "power")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(BigButtonStyle(color: Theme.live))
+                .padding(.top, 4)
+                .accessibilityIdentifier("power-button")
+            }
         }
         .padding(.horizontal, 8)
     }
@@ -298,6 +312,7 @@ private struct AskButton: View {
 private struct ChannelPage: View {
     @EnvironmentObject private var phone: PhoneLink
     let state: WatchState
+    @State private var isConfirmingOff = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -313,6 +328,19 @@ private struct ChannelPage: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
+            // Off the intercom until turned on again, here or on the phone. Asked first: it is one swipe
+            // from the big button, and a wet thumb should not take someone off the boat.
+            Button { isConfirmingOff = true } label: {
+                Label("Turn off", systemImage: "power")
+                    .font(.footnote.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+            }
+            .buttonStyle(BigButtonStyle(color: Theme.card))
+            .accessibilityIdentifier("power-button")
+            .confirmationDialog("Turn Vela off?", isPresented: $isConfirmingOff, titleVisibility: .visible) {
+                Button("Turn off", role: .destructive) { phone.send(.power) }
+                Button("Stay on", role: .cancel) {}
+            }
         }
         .padding(.horizontal, 4)
         .navigationTitle(state.boat)

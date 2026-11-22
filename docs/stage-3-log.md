@@ -36,6 +36,8 @@ The Watch is a control surface for the phone, over WatchConnectivity. It carries
 
 **The complication** (`ios/VelaComplication`) reads what the Watch app last wrote to the app group `group.com.tower3.vela`, and shows Live, Muted, Off boat, or "Vela ?" after an hour without a word from the phone. The phone sends mute and connection changes on the complication's own channel (`transferCurrentComplicationUserInfo`), which wakes the Watch app unseen to redraw; that channel is budgeted at about fifty a day, so unchanged refreshes go every 45 minutes at most, and only while more than ten transfers are left. With no complication on a face, or the budget gone, the state goes as ordinary user info and arrives when the Watch app next runs.
 
+**Off.** Added 2026-11-21, after the first day on the wrist: the only way to be off the intercom without picking the boat again was to swipe the phone app away. A power button beside Leave on the phone, and a Turn off button on the Watch's second page, switch Vela off: off the boat, no microphone, no rejoining, the lock-screen card gone, the Watch saying "Vela is off" with a Turn on button, and the phone showing one big Turn on. Both ask first, as Leave does. The boat is kept, and the off survives a relaunch (`Preferences.isOff`); Leave is still there for forgetting the boat. The test bench shows the phase as "Switched off". Tried on the phone and the Watch the same day, both ways round.
+
 **When the phone is not ready.** The Watch says why, plainly: no iPhone, iPhone out of reach, "Open Vela on the iPhone" when the Watch started the phone app unseen (iOS gives such an app no microphone, so it waits to be opened), "Looking for <boat>", or "Not on a boat".
 
 ## Force-mute

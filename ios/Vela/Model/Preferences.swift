@@ -46,6 +46,12 @@ enum Preferences {
         set { store.set(newValue, forKey: "boatName") }
     }
 
+    /// Switched off: on no boat and not joining one until switched on. The boat is kept.
+    static var isOff: Bool {
+        get { store.bool(forKey: "isOff") }
+        set { store.set(newValue, forKey: "isOff") }
+    }
+
     static var channel: String? {
         get { store.string(forKey: "channel") }
         set { store.set(newValue, forKey: "channel") }

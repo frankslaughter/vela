@@ -164,6 +164,7 @@ extension Intercom {
         case .joining: "joining"
         case .connected: "connected"
         case .reconnecting: "reconnecting"
+        case .off: "off"
         }
     }
 

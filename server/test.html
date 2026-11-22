@@ -100,7 +100,7 @@ const clock = (seconds) => {
 const ago = (s) => s === null || s === undefined ? "never" : s < 2 ? "now" : s < 90 ? Math.round(s) + " s ago" : Math.round(s / 60) + " min ago";
 const percent = (x, digits) => x === null || x === undefined ? "unknown" : (x * 100).toFixed(digits === undefined ? 1 : digits) + "%";
 const routeName = (r) => !r ? "no microphone" : r.includes("Bluetooth") ? "headset" : r.includes("BuiltIn") ? "phone mic" : r;
-const phaseName = { connected: "On the boat", joining: "Joining", looking: "Looking for the boat", reconnecting: "Getting the boat back", needsName: "No name set" };
+const phaseName = { connected: "On the boat", joining: "Joining", looking: "Looking for the boat", reconnecting: "Getting the boat back", off: "Switched off", needsName: "No name set" };
 
 let state = null;
 

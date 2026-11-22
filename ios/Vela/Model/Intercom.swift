@@ -59,6 +59,9 @@ final class Intercom: NSObject, ObservableObject {
         case connected
         /// On a boat, but the link dropped and LiveKit is getting it back.
         case reconnecting
+        /// Switched off: on no boat and not joining one, until switched on. The boat is kept,
+        /// so turning Vela on again needs no choosing. Unlike closing the app, this survives a relaunch.
+        case off
 
         var isAboard: Bool { self == .connected || self == .reconnecting }
     }
@@ -260,7 +263,7 @@ final class Intercom: NSObject, ObservableObject {
         browser.onProblem = { [weak self] message in self?.searchProblem = message }
         browser.start()
 
-        phase = displayName.isEmpty ? .needsName : .looking
+        phase = displayName.isEmpty ? .needsName : (Preferences.isOff ? .off : .looking)
         UIDevice.current.isBatteryMonitoringEnabled = true
         micWatchTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -314,10 +317,36 @@ final class Intercom: NSObject, ObservableObject {
         join(boat)
     }
 
+    /// Switch Vela off: off the intercom, no microphone, no rejoining, until `turnOn()`.
+    /// The boat is kept, which is what sets this apart from `leave()`.
+    func turnOff() {
+        guard phase != .off, phase != .needsName else { return }
+        let boat = wantedBoat
+        leave()
+        wantedBoat = boat
+        Preferences.boatName = boat
+        Preferences.isOff = true
+        phase = .off
+        log.info("Vela off")
+        publishState()
+    }
+
+    /// Switch Vela on again: back to joining the kept boat on sight.
+    func turnOn() {
+        guard phase == .off else { return }
+        Preferences.isOff = false
+        phase = .looking
+        retryDelay = 3
+        log.info("Vela on")
+        tryAutoJoin()
+        publishState()
+    }
+
     /// Leave the boat and stop joining it on sight.
     func leave() {
         wantedBoat = nil
         Preferences.boatName = nil
+        Preferences.isOff = false
         joinGeneration += 1
         joinTask?.cancel()
         joinTask = nil
@@ -499,6 +528,7 @@ final class Intercom: NSObject, ObservableObject {
         case .askUp: setAsking(false)
         case .nextChannel: cycleChannel()
         case .nextMode: cycleMode()
+        case .power: phase == .off ? turnOn() : turnOff()
         case .refresh: publishState()
         }
     }
@@ -1075,7 +1105,8 @@ final class Intercom: NSObject, ObservableObject {
         return WatchState(
             boat: boatName,
             wantedBoat: wantedBoat,
-            needsOpening: !hasBeenOnScreen && wantedBoat != nil,
+            needsOpening: !hasBeenOnScreen && wantedBoat != nil && phase != .off,
+            isOff: phase == .off,
             // A rejoin, as for a channel change, keeps the buttons on the wrist: it is over in a second.
             isAboard: phase.isAboard || (isJoining && currentBoat != nil),
             isConnected: phase == .connected,

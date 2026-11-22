@@ -86,5 +86,6 @@ final class WatchUITests: XCTestCase {
         app.swipeUp()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Channel:'")).firstMatch.waitForExistence(timeout: 5), "No channel button on the second page")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Mode:'")).firstMatch.exists, "No mode button on the second page")
+        XCTAssertTrue(app.buttons["power-button"].exists, "No Turn off button on the second page")
     }
 }

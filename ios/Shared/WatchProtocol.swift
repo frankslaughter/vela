@@ -9,6 +9,8 @@ struct WatchState: Codable, Equatable {
     /// The phone was started unseen, by the Watch or the lock screen, and iOS will not give it a
     /// microphone until it is opened. The Watch says so, instead of waiting for a boat that will not come.
     var needsOpening: Bool
+    /// Switched off on purpose, boat kept: not joining until switched on, from either screen.
+    var isOff: Bool
     /// Connected or getting the link back.
     var isAboard: Bool
     /// Connected, not reconnecting.
@@ -59,6 +61,8 @@ enum WatchCommand: String, Codable, CaseIterable {
     case askDown, askUp
     case nextChannel
     case nextMode
+    /// Switch Vela off, or on again when it is off.
+    case power
     /// Nothing to do; the Watch wants the latest state.
     case refresh
 

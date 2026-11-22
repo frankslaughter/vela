@@ -6,6 +6,7 @@ struct IntercomView: View {
     @EnvironmentObject private var intercom: Intercom
     @State private var isShowingSettings = false
     @State private var isConfirmingLeave = false
+    @State private var isConfirmingOff = false
 
     private var isReconnecting: Bool { intercom.phase == .reconnecting }
 
@@ -46,6 +47,20 @@ struct IntercomView: View {
             }
             Spacer()
             BatteryLabel()
+            Button { isConfirmingOff = true } label: {
+                Image(systemName: "power")
+                    .font(.title2)
+                    .frame(width: 52, height: 52)
+                    .background(Theme.card, in: Circle())
+            }
+            .tint(.white)
+            .accessibilityLabel("Turn Vela off")
+            .confirmationDialog("Turn Vela off?", isPresented: $isConfirmingOff, titleVisibility: .visible) {
+                Button("Turn off", role: .destructive) { intercom.turnOff() }
+                Button("Stay on", role: .cancel) {}
+            } message: {
+                Text("You go off the intercom until you turn Vela on again, here or on the Watch. It remembers \(intercom.boatName).")
+            }
             Button { isConfirmingLeave = true } label: {
                 Image(systemName: "rectangle.portrait.and.arrow.right")
                     .font(.title2)
