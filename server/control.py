@@ -225,6 +225,14 @@ bench.is_listening = lambda: monitor.snapshot()["listening"]
 # device_id -> what we last knew about that phone. In memory only for now.
 devices: dict[str, dict] = {}
 
+# Phones the captain has muted from the roster: identity -> when. A forced mute holds until it is
+# released here, across channel changes and rejoins, because the join token carries it. In memory,
+# like the rest: a restart of the control service releases everyone.
+forced_mutes: dict[str, float] = {}
+# The attribute on a phone's seat that tells it the captain has it muted. The phone refuses to
+# unmute while it is "1". Permanent: the contract between the apps and the base station.
+FORCED_MUTE_ATTRIBUTE = "forced_mute"
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -291,6 +299,8 @@ async def join(body: JoinRequest, request: Request) -> dict:
         .with_name(name)
         # A phone sets its own attributes to report a mute made on the headset itself.
         .with_grants(api.VideoGrants(room_join=True, room=channel, can_update_own_metadata=True))
+        # A phone the captain has muted stays muted when it rejoins or changes channel.
+        .with_attributes({FORCED_MUTE_ATTRIBUTE: "1"} if body.device_id in forced_mutes else {})
         .with_ttl(TOKEN_LIFETIME)
         .to_jwt()
     )
@@ -324,14 +334,19 @@ async def channel_roster(lk: api.LiveKitAPI, channel: str) -> list[dict]:
         # silence, a mute on its boom; "off" when the microphone is not delivering audio at all.
         mic = p.attributes.get("mic")
         headset_muted = mic == "headset-muted"
+        force_muted = p.identity in forced_mutes
         people.append(
             {
                 "identity": p.identity,
                 "name": p.name or p.identity,
                 # No published mic counts as muted: nothing of theirs can be heard.
-                "muted": headset_muted or mic == "off" or not mics or all(t.muted for t in mics),
+                "muted": force_muted or headset_muted or mic == "off" or not mics or all(t.muted for t in mics),
                 "headset_muted": headset_muted,
                 "mic_off": mic == "off",
+                # Muted by the captain from this page. The phone has been told, or will be when it next joins.
+                "force_muted": force_muted,
+                # Whether the phone has acted on it yet: it sets the attribute itself, in the token or by hand.
+                "force_mute_acknowledged": p.attributes.get(FORCED_MUTE_ATTRIBUTE) == "1",
                 # A test voice from the Mac, not a person.
                 "voice": p.identity.startswith(VOICE_PREFIX),
                 "joined_at": p.joined_at,
@@ -357,6 +372,57 @@ async def roster(request: Request) -> dict:
         "listening": monitor.snapshot()["listening"],
         "channels": [{"name": c, "people": people} for c, people in zip(SETTINGS["channels"], lists)],
     }
+
+
+class ForceMuteRequest(BaseModel):
+    identity: str = Field(description="The phone's identity on the roster")
+    on: bool
+
+
+@app.post("/api/force-mute")
+async def force_mute(body: ForceMuteRequest, request: Request) -> dict:
+    """The captain mutes a phone, or releases it. The phone cannot unmute itself until released.
+
+    The phone is told through an attribute on its seat; it mutes, plays a distinct tone, and refuses
+    to unmute while the attribute stands. The audio server is also told to mute the phone's
+    microphone track, so the mute takes effect even before the phone acts. The attribute, not the
+    track mute, is what holds: a phone could unmute a track, but it will not clear the attribute.
+    """
+    identity = checked_device_id(body.identity)
+    if body.on:
+        forced_mutes[identity] = time.time()
+    else:
+        forced_mutes.pop(identity, None)
+    lk: api.LiveKitAPI = request.app.state.livekit
+    told = False
+    for channel in SETTINGS["channels"]:
+        try:
+            await lk.room.update_participant(
+                api.UpdateParticipantRequest(
+                    room=channel, identity=identity,
+                    # An empty value deletes the attribute.
+                    attributes={FORCED_MUTE_ATTRIBUTE: "1" if body.on else ""},
+                )
+            )
+        except api.TwirpError as e:
+            if e.code == "not_found":
+                continue  # not in this channel
+            raise HTTPException(502, f"The audio server refused: {e}")
+        told = True
+        if body.on:
+            try:
+                res = await lk.room.list_participants(api.ListParticipantsRequest(room=channel))
+                for p in res.participants:
+                    if p.identity != identity:
+                        continue
+                    for t in p.tracks:
+                        if t.source == api.TrackSource.MICROPHONE and not t.muted:
+                            await lk.room.mute_published_track(
+                                api.MuteRoomTrackRequest(room=channel, identity=identity, track_sid=t.sid, muted=True)
+                            )
+            except api.TwirpError:
+                pass  # the phone's own mute follows from the attribute anyway
+    return {"identity": identity, "force_muted": body.on, "told": told}
 
 
 @app.get("/api/activity")

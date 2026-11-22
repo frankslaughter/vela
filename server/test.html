@@ -133,8 +133,10 @@ function phoneCard(p) {
   chips.append(chip(routeName(p.route_in)));
   if (p.battery !== null && p.battery !== undefined) chips.append(chip("Battery " + Math.round(p.battery * 100) + "%" + (p.charging ? ", charging" : "")));
   if (p.quality) chips.append(chip("Link " + p.quality, p.quality === "poor" || p.quality === "lost" ? "bad" : ""));
-  const mic = p.mic_unavailable ? "Microphone off" : p.headset_muted ? "Muted on headset" : p.muted ? "Muted" : "Live";
+  const mic = p.mic_unavailable ? "Microphone off" : p.force_muted ? "Muted by captain" : p.headset_muted ? "Muted on headset"
+    : p.asking ? "Asking Vela" : p.muted ? "Muted" : "Live";
   chips.append(chip(mic, mic === "Live" ? "good" : ""));
+  if (p.watch && p.watch !== "none") chips.append(chip("Watch " + p.watch));
   if (p.net) chips.append(chip(p.net.max_ms === null ? "Ping lost" : "Ping " + Math.round(p.net.max_ms) + " ms" + (p.net.lost ? ", " + p.net.lost + " lost" : ""),
                                p.net.lost || p.net.max_ms > 60 ? "bad" : ""));
   if (p.stall_ms >= 60) chips.append(chip("Audio stalled " + p.stall_ms + " ms", "bad"));

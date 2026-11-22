@@ -8,13 +8,13 @@
   :root {
     --bg: #f4f6f8; --card: #ffffff; --ink: #10202c; --dim: #5d6f7c; --line: #dbe2e8;
     --live: #1a8f4c; --muted: #c0392b; --warn-bg: #fff3d6; --warn-ink: #6b4a00;
-    --talk: #0b6bcb; --talk-bg: #e6f1fc;
+    --talk: #0b6bcb; --talk-bg: #e6f1fc; --forced: #8c2966; --chip: #e9eef2;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0c141a; --card: #15212a; --ink: #e9f0f4; --dim: #8fa3b0; --line: #26363f;
       --live: #3ddc84; --muted: #ff6b5e; --warn-bg: #3a2e10; --warn-ink: #ffd88a;
-      --talk: #5fb2ff; --talk-bg: #12293d;
+      --talk: #5fb2ff; --talk-bg: #12293d; --forced: #d46bb0; --chip: #223440;
     }
   }
   * { box-sizing: border-box; }
@@ -41,6 +41,13 @@
   li:last-child { border-bottom: 0; }
   .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; background: var(--live); }
   .is-muted .dot { background: var(--muted); }
+  .is-forced .dot { background: var(--forced); }
+  .is-forced .state { color: var(--forced); }
+  /* The captain's buttons: one tap, big enough for a wet thumb. */
+  .act { border: 0; border-radius: 10px; padding: 10px 14px; font: inherit; font-size: 16px; font-weight: 600;
+         background: var(--chip); color: var(--ink); cursor: pointer; min-height: 44px; flex: none; }
+  .act.release { background: var(--forced); color: #fff; }
+  .act:disabled { opacity: .5; cursor: default; }
   .name { font-size: 22px; font-weight: 600; overflow-wrap: anywhere; }
   .state { color: var(--live); font-weight: 600; }
   .is-muted .state { color: var(--muted); }
@@ -159,9 +166,10 @@ async function refresh() {
       const ul = el("ul");
       for (const p of ch.people) {
         if (!p.voice) total += 1; // a test voice from the Mac is not a person
-        const li = el("li", p.muted ? "is-muted" : "");
+        const li = el("li", (p.muted ? "is-muted" : "") + (p.force_muted ? " is-forced" : ""));
         li.dataset.id = p.identity;
-        li.dataset.state = p.voice ? "Test voice" : p.mic_off ? "No microphone" : p.headset_muted ? "Muted on headset" : (p.muted ? "Muted" : "Live");
+        li.dataset.state = p.voice ? "Test voice" : p.force_muted ? (p.force_mute_acknowledged ? "Muted by captain" : "Muting…")
+          : p.mic_off ? "No microphone" : p.headset_muted ? "Muted on headset" : (p.muted ? "Muted" : "Live");
         const bars = el("span", "bars");
         bars.append(el("i"), el("i"), el("i"));
         const who = el("span", "who");
@@ -169,6 +177,20 @@ async function refresh() {
         li.append(el("span", "dot"), bars, who,
                   el("span", "state", li.dataset.state),
                   el("span", "since", since(p.joined_at)));
+        if (!p.voice) {
+          // Force-mute, and release. The person cannot unmute until released here.
+          const act = el("button", "act" + (p.force_muted ? " release" : ""), p.force_muted ? "Release" : "Mute");
+          act.title = p.force_muted ? "Let " + p.name + " unmute" : "Mute " + p.name + "; only this page can release it";
+          act.onclick = async () => {
+            act.disabled = true;
+            try {
+              await fetch("/api/force-mute", { method: "POST", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify({ identity: p.identity, on: !p.force_muted }) });
+            } catch (e) { act.disabled = false; }
+            refresh();
+          };
+          li.append(act);
+        }
         ul.append(li);
       }
       sec.append(ul);

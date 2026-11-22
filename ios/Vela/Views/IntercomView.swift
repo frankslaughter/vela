@@ -106,8 +106,17 @@ private struct MuteButton: View {
         if intercom.isMicUnavailable {
             return Look(title: "MIC OFF", hint: "Listening only. Tap to try the microphone again", symbol: "mic.slash.fill", color: Theme.idle)
         }
+        if intercom.isForceMuted {
+            return Look(title: "MUTED", hint: "By the captain. Only the captain can release it", symbol: "mic.slash.fill", color: Theme.forced)
+        }
         if intercom.isHeadsetMuted {
             return Look(title: "MUTED", hint: "On the headset. Press its mute button to talk", symbol: "mic.slash.fill", color: Theme.muted)
+        }
+        if intercom.isAsking {
+            return Look(title: "ASKING", hint: "Vela is listening. The crew cannot hear you", symbol: "waveform.and.mic", color: Theme.asking)
+        }
+        if intercom.isCoughing {
+            return Look(title: "HUSHED", hint: "While the Watch is held. Let go to talk", symbol: "mic.slash.fill", color: Theme.muted)
         }
         switch intercom.mode {
         case .ptt:

@@ -17,6 +17,10 @@ final class Tones {
         case lost
         /// Something needs a look: dead microphone, headset gone.
         case warning
+        /// The captain muted you. Low and unlike the others, so it is never taken for your own mute.
+        case forced
+        /// Hold-to-ask began: Vela is listening.
+        case listening
     }
 
     private var players: [Tone: AVAudioPlayer] = [:]
@@ -55,6 +59,8 @@ final class Tones {
         case .joined: [(523, 0.08), (659, 0.08), (784, 0.12)]
         case .lost: [(784, 0.08), (659, 0.08), (523, 0.14)]
         case .warning: [(880, 0.07), (0, 0.05), (880, 0.07), (0, 0.05), (880, 0.07)]
+        case .forced: [(392, 0.16), (0, 0.06), (262, 0.24)]
+        case .listening: [(587, 0.06), (880, 0.10)]
         }
     }
 

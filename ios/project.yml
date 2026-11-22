@@ -1,4 +1,5 @@
-# Vela iPhone app. The Xcode project is generated from this file:
+# Vela iPhone app, its lock-screen widget, the Watch app and its complication.
+# The Xcode project is generated from this file:
 #   cd ios && xcodegen generate
 # Edit this file, not the .xcodeproj, when adding targets or settings.
 # Source files in the listed folders are picked up when the project is regenerated.
@@ -8,6 +9,7 @@ name: Vela
 options:
   deploymentTarget:
     iOS: "18.0"
+    watchOS: "11.0"
   createIntermediateGroups: true
   developmentLanguage: en
 
@@ -35,6 +37,7 @@ targets:
     dependencies:
       - package: LiveKit
       - target: VelaActivity
+      - target: VelaWatch
     settings:
       base:
         # Permanent once a build reaches TestFlight. See the Names table in the proposal.
@@ -79,3 +82,77 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  # The Watch app: a control surface for the phone, over WatchConnectivity. Not an audio endpoint.
+  VelaWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - VelaWatch
+      - Shared/WatchProtocol.swift
+      - Shared/ComplicationState.swift
+      - Shared/Theme.swift
+    dependencies:
+      - target: VelaComplication
+    entitlements:
+      path: VelaWatch/VelaWatch.entitlements
+      properties:
+        # The app group the Watch app and its complication share. Xcode registers it with the
+        # account on the first signed build.
+        com.apple.security.application-groups:
+          - group.com.tower3.vela
+    settings:
+      base:
+        # Permanent once a build reaches TestFlight. See the Names table in the proposal.
+        PRODUCT_BUNDLE_IDENTIFIER: com.tower3.vela.watchkitapp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: VelaWatch/Info.plist
+      properties:
+        CFBundleDisplayName: Vela
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.tower3.vela
+        # Double Tap (Series 9, Ultra 2 and later) presses whatever the app marks as its primary action.
+        WKSupportsHandGestureShortcuts: true
+        ITSAppUsesNonExemptEncryption: false
+
+  # The complication: mute state on the watch face. It reads what the Watch app last wrote to the app group.
+  VelaComplication:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - VelaComplication
+      - Shared/ComplicationState.swift
+    entitlements:
+      path: VelaComplication/VelaComplication.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.tower3.vela
+    settings:
+      base:
+        # Not ".complication": Apple would not register that identifier to the team (2026-11-20).
+        PRODUCT_BUNDLE_IDENTIFIER: com.tower3.vela.watchkitapp.widgets
+    info:
+      path: VelaComplication/Info.plist
+      properties:
+        CFBundleDisplayName: Vela
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  # Drives the Watch app in the simulator, where nothing else can tap it. See the file for how to run it.
+  VelaWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - VelaWatchUITests
+    dependencies:
+      - target: VelaWatch
+    settings:
+      base:
+        TEST_TARGET_NAME: VelaWatch
+        GENERATE_INFOPLIST_FILE: YES

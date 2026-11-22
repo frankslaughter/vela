@@ -16,6 +16,9 @@ final class MicGate: NSObject, AudioCustomProcessingDelegate, @unchecked Sendabl
         var isMuted = false
         /// PTT only: the button is held, or the headset button latched it.
         var isTalking = false
+        /// Hold-to-ask or the cough switch is held on the Watch: shut, whatever the mode. Unlike a
+        /// mute, the microphone is still measured, because it is still meant to be delivering audio.
+        var isHeldQuiet = false
         /// VOX opens at this level, in dB relative to full scale, measured after noise suppression.
         var voxThresholdDB: Float = -42
         /// VOX stays open this long after the level drops, so word endings are not clipped.
@@ -143,7 +146,7 @@ final class MicGate: NSObject, AudioCustomProcessingDelegate, @unchecked Sendabl
         if !current.isMuted { histogram.add(levelDB) }
 
         let isOpen: Bool
-        if current.isMuted {
+        if current.isMuted || current.isHeldQuiet {
             isOpen = false
             hangoverLeft = 0
         } else {

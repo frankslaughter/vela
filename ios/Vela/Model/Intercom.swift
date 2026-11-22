@@ -19,6 +19,11 @@ enum Notice: Equatable {
     case deadMic
     case headsetGone
     case micUnavailable
+    /// Hold-to-ask: the crew cannot hear you while Vela listens.
+    case asking
+    /// The captain muted you from the roster. Nothing on the phone or the Watch unmutes it.
+    case forceMuted
+    case forceMuteReleased
 
     var text: String {
         switch self {
@@ -26,6 +31,9 @@ enum Notice: Equatable {
         case .deadMic: "Your microphone is sending silence. Check that it is working."
         case .headsetGone: "Headset disconnected. You have been muted."
         case .micUnavailable: "Listening only. Your microphone is not working. Tap the big button to try again."
+        case .asking: "Vela is listening. The crew cannot hear you."
+        case .forceMuted: "Muted by the captain. Only the captain can release it."
+        case .forceMuteReleased: "The captain released your mute. Unmute when you are ready."
         }
     }
 }
@@ -71,6 +79,14 @@ final class Intercom: NSObject, ObservableObject {
     /// The headset is sending pure silence, which is what a mute button on its boom does.
     /// The phone is never told about that mute, so it is inferred, and treated as a real one.
     @Published private(set) var isHeadsetMuted = false
+    /// The captain muted this phone from the roster. The boat tells the phone through an attribute
+    /// on its own seat, and the phone refuses to unmute until the attribute is cleared.
+    @Published private(set) var isForceMuted = false
+    /// Hold-to-ask is held on the Watch: the gate is closed to the crew while Vela listens.
+    /// There is no assistant yet, so for now the crew hears nothing and that is all.
+    @Published private(set) var isAsking = false
+    /// The cough switch is held on the Watch: muted for as long as it is held, in Open and VOX.
+    @Published private(set) var isCoughing = false
     @Published private(set) var talkers: [Talker] = []
     @Published private(set) var notice: Notice?
     /// Why the last join failed, or that the boat was lost.
@@ -92,9 +108,13 @@ final class Intercom: NSObject, ObservableObject {
     let meter = MicMeter()
 
     /// True when nothing of yours can be heard: muted, or in PTT and not talking.
-    var isSilent: Bool { isMicUnavailable || isHeadsetMuted || (mode == .ptt ? !isTalking : isMuted) }
+    var isSilent: Bool {
+        isMicUnavailable || isHeadsetMuted || isForceMuted || isAsking || isCoughing || (mode == .ptt ? !isTalking : isMuted)
+    }
 
     let room = Room()
+    /// The Watch app, a control surface. See `WatchLink`.
+    let watch = WatchLink()
     private let browser = BoatBrowser()
     private let gate = MicGate()
     private let engineWatch = EngineWatch()
@@ -152,6 +172,13 @@ final class Intercom: NSObject, ObservableObject {
     private var levelWindowStart = Date()
     private var lastReminder = Date.distantPast
     private var mutedBeforeInterruption: Bool?
+    /// What the Watch is holding down, so it can all be let go if the Watch disappears mid-hold.
+    private var watchHolds: Set<WatchCommand> = []
+    /// Who else is talking, and when anyone else last was: a haptic on the wrist marks talk after a quiet spell.
+    private var remoteSpeaking: Set<String> = []
+    private var lastRemoteSpeechAt = Date.distantPast
+    /// A quiet spell this long makes the next talker worth a tap on the wrist.
+    private static let quietSpellForHaptic: TimeInterval = 8
     private var noticeTask: Task<Void, Never>?
     private var cardRefreshTask: Task<Void, Never>?
     #if targetEnvironment(simulator)
@@ -200,6 +227,10 @@ final class Intercom: NSObject, ObservableObject {
 
         MuteIntentBridge.handler = { [weak self] in self?.buttonPressed() }
         activity.endAll()
+
+        watch.onCommand = { [weak self] command in self?.watchCommand(command) }
+        watch.onUnreachable = { [weak self] in self?.releaseWatchHolds("the Watch went out of reach") }
+        watch.start()
 
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -299,8 +330,13 @@ final class Intercom: NSObject, ObservableObject {
         talkers = []
         isMicUnavailable = false
         isHeadsetMuted = false
+        isForceMuted = false
+        isAsking = false
+        isCoughing = false
+        watchHolds = []
         keepsAudioAlive = false
         lostBoatAt = nil
+        syncGate()
         Task {
             await room.disconnect()
             try? AudioManager.shared.stopLocalRecording() // in case it was being kept alive for a lost boat
@@ -310,6 +346,11 @@ final class Intercom: NSObject, ObservableObject {
     }
 
     func toggleMute() {
+        // Only the captain releases a force mute. Say so in the ear, since the press came blind.
+        if isForceMuted {
+            tones.say("Muted by the captain", after: .reminder)
+            return
+        }
         // Nothing the app does can unmute a headset. Say so, and do not stack a second mute on top.
         if isHeadsetMuted, !isMuted {
             tones.say("Muted on the headset", after: .reminder)
@@ -320,6 +361,10 @@ final class Intercom: NSObject, ObservableObject {
 
     func setMuted(_ muted: Bool) {
         guard muted != isMuted else { return }
+        if !muted, isForceMuted {
+            log.info("Unmute refused: muted by the captain")
+            return
+        }
         isMuted = muted
         Preferences.isMuted = muted
         log.info("Muted \(muted)")
@@ -340,6 +385,8 @@ final class Intercom: NSObject, ObservableObject {
         isTalking = false
         // In PTT the talk button is the only gate, so a leftover mute would make it a dead button.
         if mode == .ptt, isMuted { setMuted(false) }
+        // A force mute holds in every mode: in Open and VOX as a mute, in PTT by keeping the talk gate shut.
+        if mode != .ptt, isForceMuted, !isMuted { setMuted(true) }
         syncGate()
         stateChanged()
     }
@@ -409,8 +456,96 @@ final class Intercom: NSObject, ObservableObject {
         }
     }
 
+    /// The cough switch: muted for as long as the Watch's button is held, in Open and VOX.
+    /// Only the gate closes; the track and the saved mute are left as they were.
+    func setCoughHeld(_ held: Bool) {
+        guard held != isCoughing else { return }
+        guard !held || mode != .ptt else { return } // in PTT a hold is talk, not a cough
+        isCoughing = held
+        log.info("Cough switch \(held ? "held" : "released")")
+        syncGate()
+        stateChanged()
+    }
+
+    /// Hold-to-ask: for as long as the Watch's Ask button is held, the crew cannot hear you.
+    /// The assistant and its own track come in Stage 4; until then this is the half that
+    /// concerns the crew, with a cue in the ear and a listening state on the screen.
+    func setAsking(_ on: Bool) {
+        guard on != isAsking, phase.isAboard || !on else { return }
+        isAsking = on
+        log.info("Asking \(on)")
+        if on {
+            tones.play(.listening)
+            notice = .asking
+        } else {
+            tones.play(.low)
+            if notice == .asking { notice = nil }
+        }
+        syncGate()
+        stateChanged()
+    }
+
+    /// A command from the Watch. Holds are remembered so they can be let go if the Watch disappears.
+    private func watchCommand(_ command: WatchCommand) {
+        if command.isDown { watchHolds.insert(command) }
+        if let down = WatchCommand.allCases.first(where: { $0.release == command }) { watchHolds.remove(down) }
+        switch command {
+        case .button: buttonPressed()
+        case .talkDown: setTalkHeld(true)
+        case .talkUp: setTalkHeld(false)
+        case .coughDown: setCoughHeld(true)
+        case .coughUp: setCoughHeld(false)
+        case .askDown: setAsking(true)
+        case .askUp: setAsking(false)
+        case .nextChannel: cycleChannel()
+        case .nextMode: cycleMode()
+        case .refresh: publishState()
+        }
+    }
+
+    /// Nothing the Watch held down may stay held once the Watch is gone.
+    private func releaseWatchHolds(_ why: String) {
+        guard !watchHolds.isEmpty else { return }
+        log.info("Letting go of what the Watch held, \(watchHolds.map(\.rawValue).sorted().joined(separator: ", ")): \(why)")
+        for held in watchHolds {
+            if let release = held.release { watchCommand(release) }
+        }
+        watchHolds = []
+    }
+
+    /// The boat says whether the captain has this phone muted, as an attribute on its seat.
+    private func syncForcedMute() {
+        guard phase.isAboard else { return }
+        let forced = room.localParticipant.attributes["forced_mute"] == "1"
+        guard forced != isForceMuted else { return }
+        isForceMuted = forced
+        log.info("Force mute \(forced ? "on" : "off")")
+        if forced {
+            if mode == .ptt {
+                isTalkHeld = false
+                isTalkLatched = false
+            } else if !isMuted {
+                isMuted = true
+                Preferences.isMuted = true
+                mutedTalk.reset()
+                lastReminder = .distantPast
+            }
+            updateTalking()
+            show(.forceMuted, for: 3600)
+            tones.say("Muted by the captain", after: .forced)
+            watch.send(.forceMuted)
+        } else {
+            if notice == .forceMuted { show(.forceMuteReleased, for: 10) }
+            tones.say("You can unmute", after: .rising)
+            watch.send(.forceMuteReleased)
+        }
+        syncGate()
+        applyMicState()
+        stateChanged()
+    }
+
     private func updateTalking() {
-        let talking = isTalkHeld || isTalkLatched
+        let talking = (isTalkHeld || isTalkLatched) && !isForceMuted
         guard talking != isTalking else { return }
         isTalking = talking
         log.info("Talking \(talking)")
@@ -425,6 +560,11 @@ final class Intercom: NSObject, ObservableObject {
         // the app was closed. It will not give that app a microphone, and it suspends it
         // within a minute, so joining would only put a ghost on the roster. Wait to be opened.
         if !hasBeenOnScreen { hasBeenOnScreen = UIApplication.shared.applicationState == .active }
+        #if targetEnvironment(simulator)
+        // `-joinUnseen YES` lets a phone the Watch started in the background join anyway. The
+        // simulator has no rule against it, and the Watch's UI tests start the phone that way.
+        if !hasBeenOnScreen, UserDefaults.standard.bool(forKey: "joinUnseen") { hasBeenOnScreen = true }
+        #endif
         guard hasBeenOnScreen else { return }
         guard phase == .looking, joinTask == nil, let wantedBoat,
               let boat = boats.first(where: { $0.name == wantedBoat })
@@ -513,6 +653,7 @@ final class Intercom: NSObject, ObservableObject {
                 log.info("Sending with silence suppression \(suppressesSilence ? "on" : "off"), redundancy \(sendsRedundancy ? "on" : "off"), voice marking \(marksVoice ? "on" : "off")")
                 tones.play(.joined)
                 stateChanged()
+                syncForcedMute()
             } catch {
                 guard generation == joinGeneration else { return }
                 log.error("Join failed: \(String(describing: error))")
@@ -671,11 +812,12 @@ final class Intercom: NSObject, ObservableObject {
     }
 
     private func syncGate() {
-        let mode = mode, isMuted = isMuted, isTalking = isTalking
+        let mode = mode, isMuted = isMuted, isTalking = isTalking, isHeldQuiet = isAsking || isCoughing
         gate.update {
             $0.mode = mode
             $0.isMuted = isMuted
             $0.isTalking = isTalking
+            $0.isHeldQuiet = isHeldQuiet
         }
     }
 
@@ -794,6 +936,7 @@ final class Intercom: NSObject, ObservableObject {
         log.info("Reminding: you're muted")
         show(.youreMuted, for: 6)
         tones.say("You're muted", after: .reminder)
+        watch.send(.youreMuted)
     }
 
     private func show(_ notice: Notice, for seconds: Double) {
@@ -875,6 +1018,21 @@ final class Intercom: NSObject, ObservableObject {
                                isLocal: false))
         }
         talkers = list
+        noticeIncomingTalk(list.filter { !$0.isLocal && $0.isSpeaking })
+    }
+
+    /// A tap on the wrist when someone starts talking after a quiet spell. Not for every
+    /// sentence of a conversation: that would be a wrist buzzing all day.
+    private func noticeIncomingTalk(_ speaking: [Talker]) {
+        let now = Date()
+        let ids = Set(speaking.map(\.id))
+        let began = ids.subtracting(remoteSpeaking)
+        if !began.isEmpty, now.timeIntervalSince(lastRemoteSpeechAt) >= Self.quietSpellForHaptic,
+           let first = speaking.first(where: { began.contains($0.id) }) {
+            watch.send(.incomingTalk, name: first.name)
+        }
+        if !ids.isEmpty { lastRemoteSpeechAt = now }
+        remoteSpeaking = ids
     }
 
     /// The lock-screen Live Activity.
@@ -883,6 +1041,9 @@ final class Intercom: NSObject, ObservableObject {
             cardRefreshTask?.cancel()
             cardRefreshTask = nil
             activity.endAll()
+            watch.send(watchState)
+            watch.updateComplication(ComplicationState(boat: wantedBoat ?? "", isConnected: false, isMuted: true,
+                                                       channel: "", updatedAt: Date()))
             return
         }
         // The card expires unless refreshed, so a crashed app cannot leave "Live" on the lock screen.
@@ -898,6 +1059,43 @@ final class Intercom: NSObject, ObservableObject {
         let connected = phase == .connected
         activity.show(boat: boatName,
                       state: .init(isMuted: isSilent, isConnected: connected, channel: channel, mode: mode.label))
+        watch.send(watchState)
+        watch.updateComplication(ComplicationState(boat: boatName, isConnected: connected, isMuted: isSilent,
+                                                   channel: channel, updatedAt: Date()))
+    }
+
+    private var isJoining: Bool {
+        if case .joining = phase { return true }
+        return false
+    }
+
+    /// Everything the Watch app draws.
+    private var watchState: WatchState {
+        let others = talkers.filter { !$0.isLocal }
+        return WatchState(
+            boat: boatName,
+            wantedBoat: wantedBoat,
+            needsOpening: !hasBeenOnScreen && wantedBoat != nil,
+            // A rejoin, as for a channel change, keeps the buttons on the wrist: it is over in a second.
+            isAboard: phase.isAboard || (isJoining && currentBoat != nil),
+            isConnected: phase == .connected,
+            isSilent: isSilent,
+            isMuted: isMuted,
+            isForceMuted: isForceMuted,
+            isHeadsetMuted: isHeadsetMuted,
+            isMicUnavailable: isMicUnavailable,
+            isAsking: isAsking,
+            isCoughing: isCoughing,
+            isTalking: isTalking,
+            mode: mode.rawValue,
+            modeLabel: mode.label,
+            channel: channel,
+            canChangeChannel: channels.count > 1 && phase == .connected,
+            notice: notice?.text,
+            others: others.map(\.name),
+            speaking: others.filter(\.isSpeaking).map(\.name),
+            sentAt: Date()
+        )
     }
 
     // MARK: - Connection events
@@ -910,6 +1108,7 @@ final class Intercom: NSObject, ObservableObject {
             log.error("Lost the boat: \(String(describing: self.room.disconnectError)). Audio: \(audioSummary)")
             dropCount += 1
             lostBoatAt = Date()
+            isForceMuted = false // the boat says again on the next join
             phase = .looking
             problem = "Lost \(boatName). Rejoining when it is back in range."
             tones.play(.lost)
@@ -975,8 +1174,11 @@ extension Intercom: RoomDelegate {
         Task { @MainActor in self.refreshTalkers() }
     }
 
-    nonisolated func room(_: Room, participant _: Participant, didUpdateAttributes _: [String: String]) {
-        Task { @MainActor in self.refreshTalkers() }
+    nonisolated func room(_: Room, participant: Participant, didUpdateAttributes _: [String: String]) {
+        let isMe = participant is LocalParticipant
+        Task { @MainActor in
+            if isMe { self.syncForcedMute() } else { self.refreshTalkers() }
+        }
     }
 
     nonisolated func room(_: Room, participant _: RemoteParticipant, didPublishTrack _: RemoteTrackPublication) {
