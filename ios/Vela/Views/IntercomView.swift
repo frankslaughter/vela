@@ -203,7 +203,7 @@ private struct TalkerStrip: View {
             HStack(spacing: 10) {
                 ForEach(talkers) { talker in
                     HStack(spacing: 8) {
-                        Image(systemName: talker.isMuted ? "mic.slash.fill" : (talker.isSpeaking ? "waveform" : "mic.fill"))
+                        Image(systemName: talker.isAsking ? "waveform.and.mic" : talker.isMuted ? "mic.slash.fill" : (talker.isSpeaking ? "waveform" : "mic.fill"))
                             .font(.body.weight(.semibold))
                         Text(talker.isLocal ? "You" : talker.name)
                             .font(.title3.weight(.semibold))
@@ -214,7 +214,7 @@ private struct TalkerStrip: View {
                     .background(talker.isSpeaking ? Theme.live : Theme.card, in: Capsule())
                     .opacity(talker.isMuted ? 0.6 : 1)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(talker.isLocal ? "You" : talker.name), \(talker.isMuted ? "muted" : (talker.isSpeaking ? "speaking" : "live"))")
+                    .accessibilityLabel("\(talker.isLocal ? "You" : talker.name), \(talker.isAsking ? "asking Vela" : talker.isMuted ? "muted" : (talker.isSpeaking ? "speaking" : "live"))")
                 }
             }
         }

@@ -1,0 +1,9 @@
+# The assistant shares server/.venv with the control service: one Python on the Mac.
+#   server/.venv/bin/pip install -r assistant/requirements.txt
+livekit>=1.2
+livekit-api>=1.0
+numpy>=2
+mlx-whisper>=0.4
+mlx-lm>=0.30
+outlines>=1.3
+httpx>=0.27

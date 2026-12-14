@@ -93,6 +93,7 @@ echo "  Audio server is up. Its log is server/$LIVEKIT_LOG"
 echo "  $UDP_NOTE"
 echo "  Roster: http://$(scutil --get LocalHostName).local:$CONTROL_PORT"
 echo "  Test bench: http://$(scutil --get LocalHostName).local:$CONTROL_PORT/test"
+echo "  The assistant is separate: assistant/start.sh, once this is up."
 [ -n "$AWAKE_PID" ] && echo "  The Mac will not go to sleep by itself while this runs."
 echo "  Ctrl-C stops both."
 echo

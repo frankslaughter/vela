@@ -23,7 +23,8 @@
   main { max-width: 760px; margin: 0 auto; }
   header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
   h1 { font-size: 28px; margin: 0; }
-  #count { color: var(--dim); font-variant-numeric: tabular-nums; }
+  #count { color: var(--dim); font-variant-numeric: tabular-nums; margin-right: auto; }
+  .nav { color: var(--talk); font-weight: 600; text-decoration: none; padding: 8px 0; }
   #status { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 15px; margin: -8px 0 16px; }
   #pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); flex: none; }
   #status.is-ok #pulse { background: var(--live); animation: pulse 2s ease-in-out infinite; }
@@ -75,7 +76,7 @@
 </head>
 <body>
 <main>
-  <header><h1 id="boat">Vela</h1><span id="count"></span></header>
+  <header><h1 id="boat">Vela</h1><span id="count"></span><a class="nav" href="/log">Fishing log</a></header>
   <!-- The test bench, for one person testing several phones, is at /test -->
   <div id="status"><span id="pulse"></span><span id="status-text">Connecting</span></div>
   <div id="problem"></div>
@@ -169,7 +170,7 @@ async function refresh() {
         const li = el("li", (p.muted ? "is-muted" : "") + (p.force_muted ? " is-forced" : ""));
         li.dataset.id = p.identity;
         li.dataset.state = p.voice ? "Test voice" : p.force_muted ? (p.force_mute_acknowledged ? "Muted by captain" : "Muting…")
-          : p.mic_off ? "No microphone" : p.headset_muted ? "Muted on headset" : (p.muted ? "Muted" : "Live");
+          : p.asking ? "Asking Vela" : p.mic_off ? "No microphone" : p.headset_muted ? "Muted on headset" : (p.muted ? "Muted" : "Live");
         const bars = el("span", "bars");
         bars.append(el("i"), el("i"), el("i"));
         const who = el("span", "who");

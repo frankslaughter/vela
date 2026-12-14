@@ -17,3 +17,11 @@ api_secret = "secret"
 #   rtc_udp_port_range = [20000, 21999]
 # One port shared by every phone loses audio on a Mac. Only for comparing:
 #   rtc_udp_port = 7882
+
+[assistant]
+# The assistant's models, from the Hugging Face hub, kept in ~/.cache/huggingface. Downloaded
+# once; after that the assistant needs no internet. Restart the assistant after editing.
+stt_model = "mlx-community/whisper-large-v3-turbo"      # speech to text; "mlx-community/whisper-small-mlx" is faster, less sure
+llm_model = "mlx-community/Llama-3.1-8B-Instruct-4bit"  # only for what the grammar does not catch
+signalk_url = "http://127.0.0.1:3000"                   # Signal K, for the position, from Stage 5
+crew_names = []                                         # names the recognizer should expect, e.g. ["Frank", "Mimi"]

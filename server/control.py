@@ -11,6 +11,7 @@ import asyncio
 import os
 import re
 import subprocess
+import sys
 import time
 import tomllib
 from contextlib import asynccontextmanager
@@ -25,6 +26,12 @@ from pydantic import BaseModel, Field
 from testbench import VOICE_PREFIX, TestBench
 
 HERE = Path(__file__).resolve().parent
+# The fishing log is the assistant's, in the folder beside this one; this service opens the same
+# file for the log page, where the day's rows are reviewed and corrected.
+sys.path.insert(0, str(HERE.parent / "assistant"))
+from actions import EVENTS, OUTCOMES, SPECIES, SPREAD  # noqa: E402
+from fishlog import FishLog  # noqa: E402
+
 SETTINGS_PATH = Path(os.environ.get("VELA_SETTINGS", HERE / "settings.toml"))
 
 # Permanent: the contract between the apps and the base station.
@@ -75,6 +82,8 @@ def load_settings() -> dict:
         "livekit_udp_port_range": udp_port_range,
         "api_key": s.get("livekit", {}).get("api_key", "devkey"),
         "api_secret": s.get("livekit", {}).get("api_secret", "secret"),
+        # The assistant's log, resolved as the assistant resolves it: relative to its own folder.
+        "log_db": str(HERE.parent / "assistant" / s.get("assistant", {}).get("log_db", "data/fishlog.sqlite")),
     }
 
 
@@ -243,6 +252,7 @@ async def lifespan(app: FastAPI):
         SETTINGS["api_secret"],
     )
     monitor.start()
+    app.state.fishlog = FishLog(Path(SETTINGS["log_db"]))
     try:
         yield
     finally:
@@ -347,6 +357,8 @@ async def channel_roster(lk: api.LiveKitAPI, channel: str) -> list[dict]:
                 "force_muted": force_muted,
                 # Whether the phone has acted on it yet: it sets the attribute itself, in the token or by hand.
                 "force_mute_acknowledged": p.attributes.get(FORCED_MUTE_ATTRIBUTE) == "1",
+                # Holding Ask on the Watch: the crew's phones silence this seat, and the assistant listens.
+                "asking": p.attributes.get("asking") == "1",
                 # A test voice from the Mac, not a person.
                 "voice": p.identity.startswith(VOICE_PREFIX),
                 "joined_at": p.joined_at,
@@ -435,6 +447,79 @@ async def activity() -> dict:
 async def roster_page() -> FileResponse:
     # no-cache: the browser must ask each time whether the page has changed, or it shows an old one after an update.
     return FileResponse(HERE / "roster.html", headers={"Cache-Control": "no-cache"})
+
+
+# MARK: - The fishing log page
+
+DAY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+@app.get("/log")
+async def log_page() -> FileResponse:
+    return FileResponse(HERE / "log.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/log")
+async def log_day(request: Request, day: str | None = None) -> dict:
+    """The day's rows, marked ones included, the tally, the days that have entries, and the word lists for editing."""
+    fishlog: FishLog = request.app.state.fishlog
+    if day is not None and not DAY_PATTERN.match(day):
+        raise HTTPException(400, "day is YYYY-MM-DD")
+    day = day or FishLog.day(time.time())
+    return {
+        "boat": SETTINGS["boat_name"],
+        "day": day,
+        "today": FishLog.day(time.time()),
+        "days": fishlog.days(),
+        "rows": fishlog.list_day(day),
+        "tally": fishlog.tally(day),
+        "said": fishlog.tally_said(day),
+        "words": {"events": list(EVENTS), "species": list(SPECIES), "spread": list(SPREAD), "outcomes": list(OUTCOMES)},
+    }
+
+
+class LogEdit(BaseModel):
+    event: str | None = None
+    species: str | None = None
+    count: int | None = Field(default=None, ge=-50, le=50)
+    spread: str | None = None
+    outcome: str | None = None
+    notes: str | None = Field(default=None, max_length=200)
+
+
+@app.patch("/api/log/{event_id}")
+async def log_edit(event_id: int, body: LogEdit, request: Request) -> dict:
+    """Changes one row from the page. Empty strings clear a field; words must be from the lists."""
+    fishlog: FishLog = request.app.state.fishlog
+    fields = body.model_dump(exclude_unset=True)
+    for key, allowed in (("event", EVENTS), ("species", SPECIES), ("spread", SPREAD), ("outcome", OUTCOMES)):
+        if key in fields:
+            if fields[key] == "":
+                fields[key] = None
+            if fields[key] is not None and fields[key] not in allowed:
+                raise HTTPException(400, f"{key} must be one of {', '.join(allowed)}")
+    if fields.get("event") is None and "event" in fields:
+        raise HTTPException(400, "an entry needs an event")
+    if "notes" in fields and fields["notes"] == "":
+        fields["notes"] = None
+    row = fishlog.edit(event_id, fields)
+    if row is None:
+        raise HTTPException(404, "no such entry")
+    return row
+
+
+class LogMark(BaseModel):
+    deleted: bool
+
+
+@app.post("/api/log/{event_id}/deleted")
+async def log_mark(event_id: int, body: LogMark, request: Request) -> dict:
+    """Marks a row out of the tally, or back in. Nothing is ever removed from the file."""
+    fishlog: FishLog = request.app.state.fishlog
+    row = fishlog.set_deleted(event_id, body.deleted)
+    if row is None:
+        raise HTTPException(404, "no such entry")
+    return row
 
 
 # ---- Test bench: one person testing several phones. See testbench.py. ----

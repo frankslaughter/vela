@@ -11,6 +11,8 @@ struct Talker: Identifiable, Equatable {
     var isSpeaking: Bool
     var isMuted: Bool
     var isLocal: Bool
+    /// Holding Ask: talking to Vela, not the crew. This phone has turned their seat down.
+    var isAsking = false
 }
 
 /// Things the wearer needs to be told, in the ear and on the screen.
@@ -24,9 +26,12 @@ enum Notice: Equatable {
     /// The captain muted you from the roster. Nothing on the phone or the Watch unmutes it.
     case forceMuted
     case forceMuteReleased
+    /// What Vela answered, also spoken in the ear.
+    case assistant(String)
 
     var text: String {
         switch self {
+        case let .assistant(words): words
         case .youreMuted: "You're muted"
         case .deadMic: "Your microphone is sending silence. Check that it is working."
         case .headsetGone: "Headset disconnected. You have been muted."
@@ -88,6 +93,17 @@ final class Intercom: NSObject, ObservableObject {
     /// Hold-to-ask is held on the Watch: the gate is closed to the crew while Vela listens.
     /// There is no assistant yet, so for now the crew hears nothing and that is all.
     @Published private(set) var isAsking = false
+    /// Hold-to-ask: the gate opens for Vela a moment after the seat is marked, under the cue,
+    /// so the crew's phones have turned this seat down before the first word.
+    private var isAskGateOpen = false
+    private var askGateTask: Task<Void, Never>?
+    private var askReplyTask: Task<Void, Never>?
+    private static let askGateDelay: TimeInterval = 0.3
+    private static let askReplyWait: TimeInterval = 5
+    /// The seat attribute that marks a phone as asking Vela. The other phones and the assistant watch it.
+    static let askingAttribute = "asking"
+    /// Data messages between the assistant and the phones.
+    static let assistantTopic = "vela"
     /// The cough switch is held on the Watch: muted for as long as it is held, in Open and VOX.
     @Published private(set) var isCoughing = false
     @Published private(set) var talkers: [Talker] = []
@@ -361,6 +377,9 @@ final class Intercom: NSObject, ObservableObject {
         isHeadsetMuted = false
         isForceMuted = false
         isAsking = false
+        isAskGateOpen = false
+        askGateTask?.cancel()
+        askReplyTask?.cancel()
         isCoughing = false
         watchHolds = []
         keepsAudioAlive = false
@@ -502,16 +521,65 @@ final class Intercom: NSObject, ObservableObject {
     func setAsking(_ on: Bool) {
         guard on != isAsking, phase.isAboard || !on else { return }
         isAsking = on
+        isAskGateOpen = false
+        askGateTask?.cancel()
         log.info("Asking \(on)")
+        tellBoat(asking: on)
         if on {
             tones.play(.listening)
             notice = .asking
+            askReplyTask?.cancel()
+            askGateTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.askGateDelay))
+                guard !Task.isCancelled, let self, self.isAsking else { return }
+                self.isAskGateOpen = true
+                self.syncGate()
+            }
         } else {
-            tones.play(.low)
             if notice == .asking { notice = nil }
+            // The reply is the acknowledgement. No reply means the assistant is not running.
+            askReplyTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.askReplyWait))
+                guard !Task.isCancelled, let self else { return }
+                self.log.info("Vela did not answer")
+                self.tones.say("Vela didn't answer", after: .low)
+            }
         }
         syncGate()
+        applyMicState() // the track carries audio while asking, whatever the mute
         stateChanged()
+    }
+
+    private func tellBoat(asking: Bool) {
+        guard room.connectionState == .connected else { return }
+        let room = room, log = log
+        Task {
+            do {
+                try await room.localParticipant.set(attributes: [Self.askingAttribute: asking ? "1" : ""])
+            } catch {
+                log.error("The boat was not told asking is \(asking): \(String(describing: error))")
+            }
+        }
+    }
+
+    /// A message from the assistant: words for this ear, and anything it was asked to do.
+    private func assistantSaid(_ data: Data) {
+        guard let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        askReplyTask?.cancel()
+        if let words = message["say"] as? String, !words.isEmpty {
+            log.info("Vela says: \(words)")
+            tones.say(words, after: .rising)
+            show(.assistant(words), for: 8)
+        }
+        if let muted = message["mute"] as? Bool { setMuted(muted) }
+        if let wanted = message["channel"] as? String, channels.contains(wanted), wanted != channel {
+            // After the words: a rejoin restarts the audio, and would cut them off.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let self, self.phase == .connected, let boat = self.currentBoat, wanted != self.channel else { return }
+                self.join(boat, channel: wanted)
+            }
+        }
     }
 
     /// A command from the Watch. Holds are remembered so they can be let go if the Watch disappears.
@@ -842,7 +910,11 @@ final class Intercom: NSObject, ObservableObject {
     }
 
     private func syncGate() {
-        let mode = mode, isMuted = isMuted, isTalking = isTalking, isHeldQuiet = isAsking || isCoughing
+        // Asking with the gate open: the microphone goes to Vela whatever the mode or the mute;
+        // the crew's phones have this seat turned down.
+        let asking = isAsking && isAskGateOpen
+        let mode = asking ? TalkMode.open : mode, isMuted = isMuted && !asking, isTalking = isTalking || asking
+        let isHeldQuiet = isCoughing || (isAsking && !isAskGateOpen)
         gate.update {
             $0.mode = mode
             $0.isMuted = isMuted
@@ -855,7 +927,7 @@ final class Intercom: NSObject, ObservableObject {
     /// value, so quick presses settle on the right answer.
     private func applyMicState() {
         guard room.connectionState == .connected, !isMicUnavailable else { return }
-        Task { try? await room.localParticipant.setMicrophone(enabled: !self.isMuted, publishOptions: self.micPublishOptions) }
+        Task { try? await room.localParticipant.setMicrophone(enabled: !self.isMuted || self.isAsking, publishOptions: self.micPublishOptions) }
     }
 
     private func gateReported(_ report: MicGate.Report) {
@@ -1041,11 +1113,17 @@ final class Intercom: NSObject, ObservableObject {
             ($0.name ?? "").localizedCaseInsensitiveCompare($1.name ?? "") == .orderedAscending
         }
         for person in others {
+            // Someone asking Vela is not talking to the crew: their seat is turned down here.
+            let asking = person.attributes[Self.askingAttribute] == "1"
+            for publication in person.audioTracks {
+                if let track = publication.track as? RemoteAudioTrack, track.volume != (asking ? 0 : 1) { track.volume = asking ? 0 : 1 }
+            }
             list.append(Talker(id: person.identity?.stringValue ?? UUID().uuidString,
                                name: person.name?.isEmpty == false ? person.name! : "Someone",
-                               isSpeaking: person.isSpeaking,
+                               isSpeaking: person.isSpeaking && !asking,
                                isMuted: !person.isMicrophoneEnabled() || ["headset-muted", "off"].contains(person.attributes["mic"] ?? ""),
-                               isLocal: false))
+                               isLocal: false,
+                               isAsking: asking))
         }
         talkers = list
         noticeIncomingTalk(list.filter { !$0.isLocal && $0.isSpeaking })
@@ -1214,6 +1292,15 @@ extension Intercom: RoomDelegate {
 
     nonisolated func room(_: Room, participant _: RemoteParticipant, didPublishTrack _: RemoteTrackPublication) {
         Task { @MainActor in self.refreshTalkers() }
+    }
+
+    nonisolated func room(_: Room, participant _: RemoteParticipant, didSubscribeTrack _: RemoteTrackPublication) {
+        Task { @MainActor in self.refreshTalkers() } // an asker's seat is turned down as soon as it is heard
+    }
+
+    nonisolated func room(_: Room, participant _: RemoteParticipant?, didReceiveData data: Data, forTopic topic: String, encryptionType _: EncryptionType) {
+        guard topic == Self.assistantTopic else { return }
+        Task { @MainActor in self.assistantSaid(data) }
     }
 
     nonisolated func room(_: Room, participant: Participant, didUpdateConnectionQuality quality: ConnectionQuality) {

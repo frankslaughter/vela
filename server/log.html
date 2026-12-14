@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vela fishing log</title>
+<style>
+  :root {
+    --bg: #f4f6f8; --card: #ffffff; --ink: #10202c; --dim: #5d6f7c; --line: #dbe2e8;
+    --live: #1a8f4c; --muted: #c0392b; --warn-bg: #fff3d6; --warn-ink: #6b4a00;
+    --talk: #0b6bcb; --talk-bg: #e6f1fc; --chip: #e9eef2; --adjust: #8c5a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c141a; --card: #15212a; --ink: #e9f0f4; --dim: #8fa3b0; --line: #26363f;
+      --live: #3ddc84; --muted: #ff6b5e; --warn-bg: #3a2e10; --warn-ink: #ffd88a;
+      --talk: #5fb2ff; --talk-bg: #12293d; --chip: #223440; --adjust: #ffc766;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 16px 40px; background: var(--bg); color: var(--ink);
+         font: 18px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  h1 { font-size: 28px; margin: 0; margin-right: auto; }
+  .nav { color: var(--talk); font-weight: 600; text-decoration: none; padding: 8px 0; }
+  /* The day: two big arrows and the date between them. */
+  .day { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .day button { border: 0; border-radius: 10px; min-width: 52px; min-height: 44px; font: inherit; font-size: 22px;
+                background: var(--chip); color: var(--ink); cursor: pointer; }
+  .day button:disabled { opacity: .35; cursor: default; }
+  .day input { flex: 1; font: inherit; font-size: 18px; min-height: 44px; border: 1px solid var(--line); border-radius: 10px;
+               background: var(--card); color: var(--ink); padding: 0 10px; text-align: center; }
+  #tally { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; min-height: 36px; }
+  .chip { background: var(--chip); border-radius: 999px; padding: 6px 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .chip.species { background: var(--talk-bg); color: var(--talk); }
+  #problem { display: none; background: var(--warn-bg); color: var(--warn-ink);
+             padding: 12px 14px; border-radius: 10px; margin-bottom: 16px; }
+  .empty { color: var(--dim); padding: 24px 0; text-align: center; }
+  /* One card per entry. Fields are selects and inputs the whole way: nothing to type on a wet screen. */
+  .row { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  .row.is-deleted { opacity: .55; }
+  .row.is-deleted .top { text-decoration: line-through; }
+  .row.is-adjust { border-left: 5px solid var(--adjust); }
+  .top { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  .when { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .who { color: var(--dim); margin-right: auto; }
+  .said { font-size: 16px; color: var(--dim); }
+  .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+  label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+  select, input[type=number], input[type=text] { font: inherit; font-size: 17px; min-height: 44px; border: 1px solid var(--line);
+      border-radius: 10px; background: var(--bg); color: var(--ink); padding: 0 10px; width: 100%; }
+  .notes { grid-column: 1 / -1; }
+  .heard { font-size: 14px; color: var(--dim); margin-top: 8px; overflow-wrap: anywhere; }
+  .acts { display: flex; gap: 8px; margin-top: 10px; justify-content: flex-end; }
+  .act { border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-size: 16px; font-weight: 600;
+         background: var(--chip); color: var(--ink); cursor: pointer; min-height: 44px; }
+  .act.save { background: var(--live); color: #fff; }
+  .act.drop { color: var(--muted); }
+  .act:disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="boat">Fishing log</h1><a class="nav" href="/">Roster</a></header>
+  <div class="day">
+    <button id="prev" title="The day before">‹</button>
+    <input id="date" type="date">
+    <button id="next" title="The day after">›</button>
+  </div>
+  <div id="tally"></div>
+  <div id="problem"></div>
+  <div id="rows"></div>
+</main>
+<script>
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const PLURAL = { raised: "raised", bite: "bites", hookup: "hookups", catch: "caught", lost: "lost" };
+const SINGULAR = { raised: "raised", bite: "bite", hookup: "hookup", catch: "caught", lost: "lost" };
+const localDay = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+let day = new URLSearchParams(location.search).get("day") || localDay();
+let words = null;
+let dirty = new Set();   // ids being edited: not repainted under the thumb
+
+function option(select, value, text, current) {
+  const o = el("option", null, text);
+  o.value = value;
+  if (value === (current ?? "")) o.selected = true;
+  select.append(o);
+}
+
+function field(name, control) {
+  const l = el("label", null, name);
+  l.append(control);
+  return l;
+}
+
+function card(r) {
+  const row = el("div", "row" + (r.deleted ? " is-deleted" : "") + (r.count < 0 || (r.notes || "").startsWith("count set") ? " is-adjust" : ""));
+  row.dataset.id = r.id;
+  const top = el("div", "top");
+  top.append(el("span", "when", hhmm(r.at)), el("span", "who", r.reporter));
+  if (r.lat != null) top.append(el("span", "said", r.lat.toFixed(3) + ", " + r.lon.toFixed(3)));
+  row.append(top);
+
+  const fields = el("div", "fields");
+  const event = document.createElement("select");
+  for (const e of words.events) option(event, e, e, r.event);
+  const species = document.createElement("select");
+  option(species, "", "—", r.species);
+  for (const s of words.species) option(species, s, s, r.species);
+  const count = document.createElement("input");
+  count.type = "number"; count.min = -50; count.max = 50; count.value = r.count; count.inputMode = "numeric";
+  const spread = document.createElement("select");
+  option(spread, "", "—", r.spread);
+  for (const s of words.spread) option(spread, s, s, r.spread);
+  const outcome = document.createElement("select");
+  option(outcome, "", "—", r.outcome);
+  for (const o of words.outcomes) option(outcome, o, o, r.outcome);
+  const notes = document.createElement("input");
+  notes.type = "text"; notes.value = r.notes || ""; notes.placeholder = "notes"; notes.maxLength = 200;
+  const notesField = field("notes", notes);
+  notesField.classList.add("notes");
+  fields.append(field("event", event), field("count", count), field("species", species), field("spread", spread),
+                field("outcome", outcome), notesField);
+  row.append(fields);
+  if (r.transcript) row.append(el("div", "heard", "Heard: " + r.transcript));
+
+  const acts = el("div", "acts");
+  const save = el("button", "act save", "Save");
+  save.disabled = true;
+  const drop = el("button", "act drop", r.deleted ? "Put back" : "Remove");
+  acts.append(drop, save);
+  row.append(acts);
+
+  const changed = () => { dirty.add(r.id); save.disabled = false; };
+  for (const c of [event, species, count, spread, outcome, notes]) c.addEventListener("input", changed);
+  // A card someone has touched is theirs until saved: the refresh must not swap it out under an open picker.
+  row.addEventListener("focusin", () => dirty.add(r.id));
+  outcome.disabled = event.value !== "catch";
+  event.addEventListener("input", () => { outcome.disabled = event.value !== "catch"; if (outcome.disabled) outcome.value = ""; });
+
+  save.onclick = async () => {
+    save.disabled = true;
+    const body = { event: event.value, species: species.value, count: Number(count.value), spread: spread.value,
+                   outcome: event.value === "catch" ? outcome.value : "", notes: notes.value };
+    try {
+      const res = await fetch("/api/log/" + r.id, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+      dirty.delete(r.id);
+    } catch (e) {
+      save.disabled = false;
+      problem("Not saved: " + e.message);
+      return;
+    }
+    refresh();
+  };
+  drop.onclick = async () => {
+    drop.disabled = true;
+    try {
+      await fetch("/api/log/" + r.id + "/deleted", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                     body: JSON.stringify({ deleted: !r.deleted }) });
+    } catch (e) { drop.disabled = false; }
+    dirty.delete(r.id);
+    refresh();
+  };
+  return row;
+}
+
+function problem(text) {
+  const p = document.getElementById("problem");
+  p.textContent = text || "";
+  p.style.display = text ? "block" : "none";
+}
+
+function paintTally(t) {
+  const root = document.getElementById("tally");
+  root.replaceChildren();
+  const order = ["raised", "bite", "hookup", "catch", "lost"];
+  let any = false;
+  for (const e of order) {
+    if (t.events[e] === undefined) continue;
+    any = true;
+    const n = t.events[e];
+    root.append(el("span", "chip", n + " " + (n === 1 ? SINGULAR[e] : PLURAL[e])));
+  }
+  for (const [s, n] of Object.entries(t.species).sort((a, b) => b[1] - a[1])) root.append(el("span", "chip species", s + " " + n));
+  if (!any) root.append(el("span", "chip", "Nothing logged"));
+}
+
+async function refresh() {
+  let data;
+  try {
+    data = await (await fetch("/api/log?day=" + day, { cache: "no-store" })).json();
+  } catch (e) {
+    problem("The control service is not answering.");
+    return;
+  }
+  problem("");
+  words = data.words;
+  document.getElementById("boat").textContent = data.boat + " log";
+  document.title = data.boat + " log";
+  document.getElementById("date").value = day;
+  document.getElementById("date").max = data.today;
+  document.getElementById("next").disabled = day >= data.today;
+  paintTally(data.tally);
+  const root = document.getElementById("rows");
+  if (!data.rows.length) {
+    root.replaceChildren(el("div", "empty", day === data.today ? "Nothing logged today. Hold Ask and say what happened." : "Nothing logged this day."));
+    return;
+  }
+  // Repaint row by row, leaving any card someone is editing alone.
+  const seen = new Set();
+  const existing = new Map([...root.querySelectorAll(".row")].map((n) => [n.dataset.id, n]));
+  const fresh = [];
+  for (const r of data.rows) {
+    seen.add(String(r.id));
+    const old = existing.get(String(r.id));
+    fresh.push(dirty.has(r.id) && old ? old : card(r));
+  }
+  root.replaceChildren(...fresh);
+}
+
+document.getElementById("prev").onclick = () => { day = shift(day, -1); dirty.clear(); go(); };
+document.getElementById("next").onclick = () => { day = shift(day, 1); dirty.clear(); go(); };
+document.getElementById("date").addEventListener("change", (e) => { if (e.target.value) { day = e.target.value; dirty.clear(); go(); } });
+function go() {
+  history.replaceState(null, "", day === localDay() ? location.pathname : "?day=" + day);
+  refresh();
+}
+go();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
