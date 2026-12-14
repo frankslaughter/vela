@@ -52,6 +52,12 @@
       border-radius: 10px; background: var(--bg); color: var(--ink); padding: 0 10px; width: 100%; }
   .notes { grid-column: 1 / -1; }
   .heard { font-size: 14px; color: var(--dim); margin-top: 8px; overflow-wrap: anywhere; }
+  .badge { font-size: 13px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px;
+           border-radius: 999px; background: var(--chip); color: var(--dim); }
+  .badge.provisional { background: var(--warn-bg); color: var(--warn-ink); }
+  .badge.heard { background: var(--talk-bg); color: var(--talk); }
+  .clip { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .clip audio { height: 36px; flex: 1; min-width: 180px; }
   .acts { display: flex; gap: 8px; margin-top: 10px; justify-content: flex-end; }
   .act { border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-size: 16px; font-weight: 600;
          background: var(--chip); color: var(--ink); cursor: pointer; min-height: 44px; }
@@ -107,6 +113,9 @@ function card(r) {
   row.dataset.id = r.id;
   const top = el("div", "top");
   top.append(el("span", "when", hhmm(r.at)), el("span", "who", r.reporter));
+  // Heard on the crew channel by the spotter, rather than asked for; provisional until the minutes pass.
+  if (r.source === "spotter") top.append(el("span", "badge heard", "heard"));
+  if (r.status === "provisional") top.append(el("span", "badge provisional", "provisional"));
   if (r.lat != null) top.append(el("span", "said", r.lat.toFixed(3) + ", " + r.lon.toFixed(3)));
   row.append(top);
 
@@ -132,6 +141,21 @@ function card(r) {
                 field("outcome", outcome), notesField);
   row.append(fields);
   if (r.transcript) row.append(el("div", "heard", "Heard: " + r.transcript));
+  if (r.clip) {
+    // The seconds of audio the spotter kept: hear what it heard, and delete it if you like.
+    const clip = el("div", "clip");
+    const audio = document.createElement("audio");
+    audio.controls = true; audio.preload = "none"; audio.src = "/api/log/" + r.id + "/clip";
+    const del = el("button", "act drop", "Delete clip");
+    del.onclick = async () => {
+      del.disabled = true;
+      try { await fetch("/api/log/" + r.id + "/clip", { method: "DELETE" }); } catch (e) { del.disabled = false; }
+      dirty.delete(r.id);
+      refresh();
+    };
+    clip.append(audio, del);
+    row.append(clip);
+  }
 
   const acts = el("div", "acts");
   const save = el("button", "act save", "Save");

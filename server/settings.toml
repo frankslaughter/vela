@@ -25,3 +25,6 @@ stt_model = "mlx-community/whisper-large-v3-turbo"      # speech to text; "mlx-c
 llm_model = "mlx-community/Llama-3.1-8B-Instruct-4bit"  # only for what the grammar does not catch
 signalk_url = "http://127.0.0.1:3000"                   # Signal K, for the position, from Stage 5
 crew_names = []                                         # names the recognizer should expect, e.g. ["Frank", "Mimi"]
+spotter_channels = ["crew"]                             # where the crew's calls ("right long", "got him on") are logged from
+spotter_confirm_minutes = 3                             # a spotted entry stays provisional this long, in case of "scratch that"
+target_species = "sailfish"                             # assumed when a call names no species

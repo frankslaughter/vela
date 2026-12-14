@@ -38,7 +38,7 @@ HEARD_AS = {
     "release": "released", "releases": "released",
     "caught": "catch", "catches": "catch", "landed": "catch",
     "crew": "crew", "all": "all", "oil": "all", "awl": "all", "awe": "all", "aisle": "all", "isle": "all",
-    "write": "right", "wright": "right", "rite": "right",
+    "write": "right", "wright": "right", "rite": "right", "ride": "right",
     "amahi": "mahi", "mahee": "mahi",
     "shot": "shotgun", "gun": "shotgun",
 }

@@ -28,6 +28,12 @@ DEFAULTS = {
     "log_db": "data/fishlog.sqlite",
     # Crew names the recognizer should expect, besides those on the roster.
     "crew_names": [],
+    # The spotter: which channels it listens to for the crew's calls, how long a spotted entry stays
+    # provisional before it is confirmed, the species assumed when none is said, and where clips go.
+    "spotter_channels": ["crew"],
+    "spotter_confirm_minutes": 3,
+    "target_species": "sailfish",
+    "clips_dir": "data/clips",
     # The grammar logs every transcript, the action and the timing here, relative to this folder.
     "log_dir": "logs",
 }

@@ -8,6 +8,7 @@ prompt, which is what makes "two bites on the right long" come through as words 
 from __future__ import annotations
 
 import time
+from typing import Optional
 
 import numpy as np
 
@@ -21,6 +22,12 @@ VOCABULARY = ("Vela. Sailfish, blue marlin, striped marlin, wahoo, mahi, yellowf
               "Mute me. Unmute me. Put me on crew. Put me on all. Who's on? Log a raised sail. Log a bite. "
               "Two bites, wahoo, shotgun. Got him on. Came off. Leader. Caught it, released. Scratch that. "
               "Undo. What's the count? Where was the last bite? Mark this spot.")
+
+# What the crew calls on the crew channel, for the spotter: positions, the calls, and corrections.
+CREW_VOCABULARY = ("Lines out. Right long! Left long! Right short! Left short! Shotgun! Teaser! Flat line! There he is. "
+                   "He ate it. Bite! Drop back. Got him on! Hooked up. We're on. Double! Two on. Leader! Got the leader. "
+                   "Released. Tagged. Came off. Pulled the hook. Lost him. He's off. Sailfish, blue marlin, white marlin, "
+                   "mahi, wahoo, tuna. Scratch that. Just kidding. Put the right long out. That leader is too long.")
 
 # Whisper's own doubt about a segment: above this it was probably not speech, below this it was
 # probably not these words. Both leave the transcript empty, and the phone says "I didn't catch that".
@@ -62,11 +69,14 @@ class Transcriber:
         names = ", ".join(self.crew_names)
         return VOCABULARY + (f" Crew: {names}." if names else "")
 
-    def transcribe(self, audio: np.ndarray) -> str:
-        """`audio` is mono float32 at 16 kHz, in [-1, 1]. Returns the text, "" for nothing said."""
+    def transcribe(self, audio: np.ndarray, prompt: Optional[str] = None) -> str:
+        """`audio` is mono float32 at 16 kHz, in [-1, 1]. Returns the text, "" for nothing said.
+
+        `prompt` is the vocabulary to expect; the command vocabulary unless given.
+        """
         if audio.size < SAMPLE_RATE // 4 or not has_speech(audio):
             return ""  # too short, or nothing but noise: Whisper would make something up
-        result = self._run(audio)
+        result = self._run(audio, prompt)
         segments = result.get("segments") or []
         if not segments:
             return ""
@@ -75,16 +85,16 @@ class Transcriber:
                 if seg.get("no_speech_prob", 0.0) <= NO_SPEECH_ABOVE and seg.get("avg_logprob", 0.0) >= LOGPROB_BELOW]
         text = " ".join((seg.get("text") or "").strip() for seg in kept).strip()
         # The prompt itself coming back is not a request either.
-        if text and len(text) > 40 and text in self.prompt():
+        if text and len(text) > 40 and text in (prompt or self.prompt()):
             return ""
         return text
 
-    def _run(self, audio: np.ndarray) -> dict:
+    def _run(self, audio: np.ndarray, prompt: Optional[str] = None) -> dict:
         result = self._whisper.transcribe(
             audio,
             path_or_hf_repo=self.model,
             language="en",
-            initial_prompt=self.prompt(),
+            initial_prompt=prompt or self.prompt(),
             condition_on_previous_text=False,
             temperature=0.0,
             no_speech_threshold=0.5,

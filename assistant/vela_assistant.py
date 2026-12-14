@@ -6,9 +6,11 @@ How a request travels:
   Whisper, local -> the grammar, then the model if the grammar does not match -> a tool ->
   a message to the phone, which speaks the reply in that ear and does what it was told.
 
-Nothing is recorded from anyone who is not asking: audio frames are dropped on arrival unless the
-seat is marked. The crew channel is never transcribed here; that is the spotter's job in Stage 5,
-and it keeps only the seconds around a fishing call.
+Nothing is recorded from anyone who is not asking, except on the spotter's channels (Stage 5):
+there each talker's audio is cut into utterances, each is matched against the crew's calls
+("right long", "got him on", "leader", "came off") and dropped unless it matches, and a match
+becomes a provisional log entry with a readback in that one ear and the seconds of audio around
+it kept as a clip. The helm can switch the spotter off; the switch is the room's metadata.
 
 Run with `assistant/start.sh`, or `server/.venv/bin/python assistant/vela_assistant.py`.
 Models are loaded at start and warmed up, so the first request is not slow.
@@ -22,6 +24,7 @@ import logging
 import signal
 import sys
 import time
+import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -34,7 +37,9 @@ from actions import Action
 from fishlog import FishLog
 from grammar import parse_all
 from position import Position
-from stt import SAMPLE_RATE, Transcriber
+from segmenter import Segmenter
+from spotter import Spotter, said as readback
+from stt import CREW_VOCABULARY, SAMPLE_RATE, Transcriber
 from tools import Message, Person, Tools
 
 HERE = Path(__file__).resolve().parent
@@ -42,6 +47,7 @@ ASKING_ATTRIBUTE = "asking"
 TOPIC = "vela"          # data messages between the assistant and the phones
 MAX_ASK_SECONDS = 20    # a stuck button is not a request
 MIN_ASK_SECONDS = 0.5   # a tap is not a request either: Whisper hears "Thank you." in a third of a second of nothing
+SPOTTER_KEY = "spotter"  # in the room's metadata: {"spotter": false} switches it off for that channel
 
 log = logging.getLogger("vela")
 
@@ -54,6 +60,7 @@ class Seat:
     asking: bool = False
     asked_at: float = 0.0
     audio: list[np.ndarray] = field(default_factory=list)  # float32 at 16 kHz while asking
+    segmenter: Optional[Segmenter] = None                 # on a spotter channel: cuts the talk into utterances
 
     def seconds(self) -> float:
         return sum(len(a) for a in self.audio) / SAMPLE_RATE
@@ -71,10 +78,17 @@ class Assistant:
         self.position = Position(a["signalk_url"])
         self.tools = Tools(settings, self.log, self.position, self.people)
         self.transcriber = Transcriber(a["stt_model"], a["crew_names"])
+        self.stt_lock = asyncio.Lock()               # one transcription at a time on the GPU; an ask waits for a call at most
         self.brain = None
         self.use_model = use_model
         self.request_log = HERE / a["log_dir"] / "requests.jsonl"
         self.request_log.parent.mkdir(parents=True, exist_ok=True)
+        # The spotter: the crew's calls on these channels, on unless the helm switches them off.
+        self.spotter = Spotter(a["target_species"] or None)
+        self.spotting: dict[str, bool] = {c: True for c in a["spotter_channels"] if c in settings["channels"]}
+        self.confirm_seconds = float(a["spotter_confirm_minutes"]) * 60
+        self.clips_dir = HERE / a["clips_dir"]
+        self.spotted_log = HERE / a["log_dir"] / "spotted.jsonl"
 
     # MARK: - Models
 
@@ -106,12 +120,16 @@ class Assistant:
             await room.connect(config.livekit_url(self.settings), self.token(channel),
                                rtc.RoomOptions(auto_subscribe=True))
             self.rooms[channel] = room
+            self._read_switch(channel, room.metadata)
             for p in room.remote_participants.values():
                 self._seat(p, channel)
                 for pub in p.track_publications.values():
                     if pub.track is not None and pub.kind == rtc.TrackKind.KIND_AUDIO:
                         self._listen(pub.track, p, channel)
-            log.info("On %s with %d others", channel, len(room.remote_participants))
+            log.info("On %s with %d others%s", channel, len(room.remote_participants),
+                     ", spotting the crew's calls" if self.spotting.get(channel) else "")
+        if self.spotting:
+            self._spawn(self._confirm_loop())
 
     def _wire(self, room: rtc.Room, channel: str) -> None:
         @room.on("participant_connected")
@@ -148,10 +166,27 @@ class Assistant:
             if p.identity in self.seats:
                 self.seats[p.identity].name = name
 
+        @room.on("room_metadata_changed")
+        def on_metadata(old: str, new: str):
+            self._read_switch(channel, new)
+
+    def _read_switch(self, channel: str, metadata: str) -> None:
+        """The helm's spotter switch lives in the room's metadata, so the control service can flip it."""
+        if channel not in self.spotting:
+            return
+        try:
+            on = json.loads(metadata or "{}").get(SPOTTER_KEY, True)
+        except (json.JSONDecodeError, AttributeError):
+            on = True
+        if on != self.spotting[channel]:
+            self.spotting[channel] = bool(on)
+            log.info("Spotter on %s switched %s from the helm", channel, "on" if on else "off")
+
     def _seat(self, p: rtc.Participant, channel: str) -> Seat:
         seat = self.seats.get(p.identity)
         if seat is None or seat.channel != channel:
-            seat = Seat(identity=p.identity, name=p.name or p.identity, channel=channel)
+            seat = Seat(identity=p.identity, name=p.name or p.identity, channel=channel,
+                        segmenter=Segmenter() if channel in self.spotting else None)
             self.seats[p.identity] = seat
         return seat
 
@@ -159,21 +194,27 @@ class Assistant:
         self._spawn(self._read(track, p.identity, channel))
 
     async def _read(self, track: rtc.Track, identity: str, channel: str) -> None:
-        """Frames arrive at 16 kHz mono and are kept only while the seat is asking."""
+        """Frames arrive at 16 kHz mono. Kept while the seat is asking; on a spotter channel, cut into
+        utterances for the spotter; otherwise dropped."""
         stream = rtc.AudioStream(track, sample_rate=SAMPLE_RATE, num_channels=1)
         try:
             async for event in stream:
                 seat = self.seats.get(identity)
-                if seat is None or not seat.asking or seat.channel != channel:
+                if seat is None or seat.channel != channel:
                     continue
-                if time.monotonic() - seat.asked_at > MAX_ASK_SECONDS:
-                    seat.asking = False
-                    seat.audio = []
-                    log.info("%s held Ask for over %d s; dropped", seat.name, MAX_ASK_SECONDS)
-                    continue
-                frame = event.frame
-                pcm = np.frombuffer(frame.data, dtype=np.int16).astype(np.float32) / 32768.0
-                seat.audio.append(pcm)
+                if seat.asking:
+                    if time.monotonic() - seat.asked_at > MAX_ASK_SECONDS:
+                        seat.asking = False
+                        seat.audio = []
+                        log.info("%s held Ask for over %d s; dropped", seat.name, MAX_ASK_SECONDS)
+                        continue
+                    frame = event.frame
+                    seat.audio.append(np.frombuffer(frame.data, dtype=np.int16).astype(np.float32) / 32768.0)
+                elif seat.segmenter is not None and self.spotting.get(channel):
+                    frame = event.frame
+                    pcm = np.frombuffer(frame.data, dtype=np.int16).astype(np.float32) / 32768.0
+                    for utterance in seat.segmenter.feed(pcm):
+                        self._spawn(self.spotted(seat, utterance))
         finally:
             await stream.aclose()
 
@@ -197,7 +238,8 @@ class Assistant:
             await self.tell(Message(seat.identity, "I didn't catch that."))
             self._record(seat, seconds, "", [], "too short", timings, released)
             return
-        text = await asyncio.to_thread(self.transcriber.transcribe, audio)
+        async with self.stt_lock:
+            text = await asyncio.to_thread(self.transcriber.transcribe, audio)
         timings["stt"] = time.monotonic() - released
         requester = Person(seat.identity, seat.name, seat.channel)
         if not text:
@@ -226,6 +268,65 @@ class Assistant:
             await self.tell(m)
         timings["total"] = time.monotonic() - released
         self._record(seat, seconds, text, actions, f"{how}: {outcome.done}", timings, released, outcome.reply.say)
+
+    # MARK: - The spotter
+
+    async def spotted(self, seat: Seat, audio: np.ndarray) -> None:
+        """One utterance from a talker on a spotter channel: matched, acted on, or dropped."""
+        heard_at = time.time()
+        async with self.stt_lock:
+            text = await asyncio.to_thread(self.transcriber.transcribe, audio, CREW_VOCABULARY)
+        if not text:
+            return
+        result = self.spotter.spot(text, seat.name, heard_at)
+        if result is None:
+            return  # not a call: the words and the audio go no further
+        requester = Person(seat.identity, seat.name, seat.channel)
+        line = {"at": heard_at, "who": seat.name, "channel": seat.channel, "audio_s": round(len(audio) / SAMPLE_RATE, 2),
+                "heard": text, "why": result.why, "action": result.action.to_dict() if result.action else None}
+        if result.action is None:
+            log.info("%s: \"%s\": %s", seat.name, text, result.why)
+        elif result.action.tool == "log":
+            a = result.action
+            ev = self.log.add(seat.name, a.event, a.species, a.count, a.spread, a.outcome, text, await self.position.current(),
+                              notes=a.notes, status="provisional", source="spotter")
+            clip = self._save_clip(ev.id, seat, audio, text, a)
+            self.log.set_clip(ev.id, clip)
+            line["event_id"], line["clip"] = ev.id, clip
+            await self.tell(Message(seat.identity, readback(a)))
+            log.info("%s called \"%s\" -> %s (provisional, #%d)", seat.name, text, ev.said(), ev.id)
+        else:  # undo or correct, through the same tools an ask uses
+            outcome = await self.tools.run(result.action, requester, text)
+            await self.tell(outcome.reply)
+            line["done"] = outcome.done
+            log.info("%s said \"%s\" -> %s", seat.name, text, outcome.done)
+        with open(self.spotted_log, "a") as f:
+            f.write(json.dumps(line) + "\n")
+
+    def _save_clip(self, event_id: int, seat: Seat, audio: np.ndarray, text: str, action: Action) -> str:
+        """The audio around the call, with what was made of it beside it: the training set."""
+        day = time.strftime("%Y-%m-%d")
+        folder = self.clips_dir / day
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{time.strftime('%H%M%S')}-{event_id}-{''.join(c for c in seat.name if c.isalnum()) or 'x'}-{action.event}"
+        with wave.open(str(folder / f"{stem}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SAMPLE_RATE)
+            w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        room = self.rooms.get(seat.channel)
+        p = room.remote_participants.get(seat.identity) if room else None
+        with open(folder / f"{stem}.json", "w") as f:
+            json.dump({"at": time.time(), "speaker": seat.name, "channel": seat.channel, "mic": (p.attributes.get("mic") if p else None),
+                       "heard": text, "action": action.to_dict(), "event_id": event_id, "seconds": round(len(audio) / SAMPLE_RATE, 2)}, f)
+        return f"{day}/{stem}.wav"
+
+    async def _confirm_loop(self) -> None:
+        """A spotted entry left alone for the configured minutes stands."""
+        while True:
+            await asyncio.sleep(15)
+            for ev in self.log.confirm_older_than(self.confirm_seconds):
+                log.info("Confirmed #%d: %s", ev.id, ev.said())
 
     async def tell(self, message: Message) -> None:
         seat = self.seats.get(message.identity)

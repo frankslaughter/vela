@@ -8,6 +8,7 @@ settings.toml; nothing here refers to a machine by address.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -84,6 +85,8 @@ def load_settings() -> dict:
         "api_secret": s.get("livekit", {}).get("api_secret", "secret"),
         # The assistant's log, resolved as the assistant resolves it: relative to its own folder.
         "log_db": str(HERE.parent / "assistant" / s.get("assistant", {}).get("log_db", "data/fishlog.sqlite")),
+        "clips_dir": str(HERE.parent / "assistant" / s.get("assistant", {}).get("clips_dir", "data/clips")),
+        "spotter_channels": [c for c in s.get("assistant", {}).get("spotter_channels", ["crew"]) if c in channels],
     }
 
 
@@ -510,6 +513,89 @@ async def log_edit(event_id: int, body: LogEdit, request: Request) -> dict:
 
 class LogMark(BaseModel):
     deleted: bool
+
+
+def clip_path(clip: str | None) -> Path | None:
+    """The clip's file, only ever inside the clips folder."""
+    if not clip:
+        return None
+    root = Path(SETTINGS["clips_dir"]).resolve()
+    path = (root / clip).resolve()
+    return path if path.is_relative_to(root) and path.exists() else None
+
+
+@app.get("/api/log/{event_id}/clip")
+async def log_clip(event_id: int, request: Request) -> FileResponse:
+    """The seconds of audio around a spotted call, to hear what the spotter heard."""
+    fishlog: FishLog = request.app.state.fishlog
+    row = fishlog.db.execute("SELECT clip FROM events WHERE id = ?", (event_id,)).fetchone()
+    path = clip_path(row["clip"]) if row else None
+    if path is None:
+        raise HTTPException(404, "no clip for this entry")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-cache"})
+
+
+@app.delete("/api/log/{event_id}/clip")
+async def log_clip_delete(event_id: int, request: Request) -> dict:
+    """The crew can delete any clip. The entry stays; only the audio goes."""
+    fishlog: FishLog = request.app.state.fishlog
+    row = fishlog.db.execute("SELECT clip FROM events WHERE id = ?", (event_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "no such entry")
+    path = clip_path(row["clip"])
+    if path is not None:
+        path.unlink(missing_ok=True)
+        path.with_suffix(".json").unlink(missing_ok=True)
+    fishlog.set_clip(event_id, None)
+    return {"ok": True}
+
+
+# MARK: - The spotter switch
+
+SPOTTER_KEY = "spotter"
+
+
+async def spotter_state(lk: api.LiveKitAPI) -> dict:
+    """Per spotter channel: on or off from the room's metadata, and whether the room exists at all.
+    The assistant keeps the rooms alive as a hidden participant, so no room means no assistant."""
+    channels = SETTINGS["spotter_channels"]
+    rooms = await lk.room.list_rooms(api.ListRoomsRequest(names=channels))
+    by_name = {r.name: r for r in rooms.rooms}
+    out = {}
+    for c in channels:
+        room = by_name.get(c)
+        on = True
+        if room is not None and room.metadata:
+            try:
+                on = bool(json.loads(room.metadata).get(SPOTTER_KEY, True))
+            except json.JSONDecodeError:
+                pass
+        out[c] = {"on": on, "present": room is not None}
+    return out
+
+
+@app.get("/api/spotter")
+async def spotter_get(request: Request) -> dict:
+    try:
+        return {"channels": await spotter_state(request.app.state.livekit)}
+    except Exception as e:
+        return {"channels": {}, "error": str(e) or type(e).__name__}
+
+
+class SpotterSwitch(BaseModel):
+    on: bool
+
+
+@app.post("/api/spotter")
+async def spotter_set(body: SpotterSwitch, request: Request) -> dict:
+    """The helm's switch: the room's metadata carries it to the assistant, which stops listening at once."""
+    lk: api.LiveKitAPI = request.app.state.livekit
+    state = await spotter_state(lk)
+    for c, st in state.items():
+        if not st["present"]:
+            continue
+        await lk.room.update_room_metadata(api.UpdateRoomMetadataRequest(room=c, metadata=json.dumps({SPOTTER_KEY: body.on})))
+    return {"channels": await spotter_state(lk)}
 
 
 @app.post("/api/log/{event_id}/deleted")

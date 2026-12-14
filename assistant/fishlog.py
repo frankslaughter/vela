@@ -32,9 +32,14 @@ CREATE TABLE IF NOT EXISTS events (
     outcome   TEXT,                   -- catch: released or boated
     notes     TEXT,
     deleted   INTEGER NOT NULL DEFAULT 0,
-    transcript TEXT                   -- what was heard, for the record
+    transcript TEXT,                  -- what was heard, for the record
+    status    TEXT NOT NULL DEFAULT 'confirmed',  -- provisional until the minutes pass or the tracker agrees
+    source    TEXT NOT NULL DEFAULT 'ask',        -- ask, spotter, page
+    clip      TEXT                    -- the audio around a spotted call, relative to the clips folder
 );
 """
+# Columns added since the first file was made; an older file gets them on open.
+ADDED_COLUMNS = (("status", "TEXT NOT NULL DEFAULT 'confirmed'"), ("source", "TEXT NOT NULL DEFAULT 'ask'"), ("clip", "TEXT"))
 
 EVENT_SAID = {"raised": "raised", "bite": "bite", "hookup": "hookup", "catch": "caught", "lost": "lost"}
 PLURAL = {"raised": "raised", "bite": "bites", "hookup": "hookups", "catch": "caught", "lost": "lost"}
@@ -53,6 +58,9 @@ class Event:
     lat: Optional[float]
     lon: Optional[float]
     notes: Optional[str] = None
+    status: str = "confirmed"
+    source: str = "ask"
+    clip: Optional[str] = None
 
     def said(self) -> str:
         """How the assistant reads the entry back: "bite, sailfish, right long"."""
@@ -76,23 +84,44 @@ class FishLog:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(SCHEMA)
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(events)").fetchall()}
+        for name, kind in ADDED_COLUMNS:
+            if name not in have:
+                self.db.execute(f"ALTER TABLE events ADD COLUMN {name} {kind}")
+        self.db.commit()
 
     @staticmethod
     def day(at: float) -> str:
         return time.strftime("%Y-%m-%d", time.localtime(at))
 
     def add(self, reporter: str, event: str, species: Optional[str], count: Optional[int], spread: Optional[str],
-            outcome: Optional[str], transcript: str, position: Optional[dict] = None, notes: Optional[str] = None) -> Event:
+            outcome: Optional[str], transcript: str, position: Optional[dict] = None, notes: Optional[str] = None,
+            status: str = "confirmed", source: str = "ask", clip: Optional[str] = None) -> Event:
         at = time.time()
         pos = position or {}
         cur = self.db.execute(
-            "INSERT INTO events (at, day, lat, lon, sog, cog, depth, temp, reporter, event, species, count, spread, outcome, notes, transcript)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO events (at, day, lat, lon, sog, cog, depth, temp, reporter, event, species, count, spread, outcome,"
+            " notes, transcript, status, source, clip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (at, self.day(at), pos.get("lat"), pos.get("lon"), pos.get("sog"), pos.get("cog"), pos.get("depth"),
-             pos.get("temp"), reporter, event, species, count if count is not None else 1, spread, outcome, notes, transcript),
+             pos.get("temp"), reporter, event, species, count if count is not None else 1, spread, outcome, notes, transcript,
+             status, source, clip),
         )
         self.db.commit()
         return self.get(cur.lastrowid)
+
+    def confirm_older_than(self, seconds: float) -> list[Event]:
+        """Provisional entries that have stood uncorrected this long become confirmed."""
+        rows = self.db.execute("SELECT * FROM events WHERE status = 'provisional' AND deleted = 0 AND at < ?",
+                               (time.time() - seconds,)).fetchall()
+        if rows:
+            self.db.execute("UPDATE events SET status = 'confirmed' WHERE status = 'provisional' AND deleted = 0 AND at < ?",
+                            (time.time() - seconds,))
+            self.db.commit()
+        return [self._event(r) for r in rows]
+
+    def set_clip(self, event_id: int, clip: Optional[str]) -> None:
+        self.db.execute("UPDATE events SET clip = ? WHERE id = ?", (clip, event_id))
+        self.db.commit()
 
     def total(self, event: str, species: Optional[str] = None, day: Optional[str] = None) -> int:
         """Today's total for one event type, and one species when given."""
@@ -122,7 +151,7 @@ class FishLog:
     def _event(row) -> Event:
         return Event(id=row["id"], at=row["at"], reporter=row["reporter"], event=row["event"], species=row["species"],
                      count=row["count"], spread=row["spread"], outcome=row["outcome"], lat=row["lat"], lon=row["lon"],
-                     notes=row["notes"])
+                     notes=row["notes"], status=row["status"], source=row["source"], clip=row["clip"])
 
     def latest(self, reporter: Optional[str] = None, event: Optional[str] = None, species: Optional[str] = None,
                within: float = 12 * 3600) -> Optional[Event]:

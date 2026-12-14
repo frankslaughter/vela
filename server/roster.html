@@ -72,6 +72,9 @@
     .bars i:nth-child(2) { height: 60%; }
   }
   .empty { color: var(--dim); padding: 14px 16px; }
+  #spotter { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; color: var(--dim); font-size: 16px; min-height: 44px; }
+  #spotter .on { color: var(--live); font-weight: 600; }
+  #spotter .off { color: var(--muted); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -80,6 +83,8 @@
   <!-- The test bench, for one person testing several phones, is at /test -->
   <div id="status"><span id="pulse"></span><span id="status-text">Connecting</span></div>
   <div id="problem"></div>
+  <!-- The spotter: the assistant logging the crew's calls from the crew channel. One switch for the helm. -->
+  <div id="spotter"></div>
   <div id="channels"></div>
 </main>
 <script>
@@ -201,10 +206,35 @@ async function refresh() {
   document.getElementById("count").textContent = total === 1 ? "1 aboard" : total + " aboard";
   paint();
 }
+async function spotter() {
+  const root = document.getElementById("spotter");
+  let data;
+  try { data = await (await fetch("/api/spotter", { cache: "no-store" })).json(); } catch (e) { return; }
+  const names = Object.keys(data.channels || {});
+  root.replaceChildren();
+  if (!names.length) return;
+  const present = names.some((n) => data.channels[n].present);
+  const on = names.every((n) => data.channels[n].on);
+  root.append(el("span", null, "Spotter on " + names.join(", ") + ":"));
+  if (!present) { root.append(el("span", null, "assistant not running")); return; }
+  root.append(el("span", on ? "on" : "off", on ? "Listening for calls" : "Off"));
+  const act = el("button", "act", on ? "Turn off" : "Turn on");
+  act.title = on ? "Stop logging the crew's calls" : "Log the crew's calls again";
+  act.onclick = async () => {
+    act.disabled = true;
+    try {
+      await fetch("/api/spotter", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: !on }) });
+    } catch (e) {}
+    spotter();
+  };
+  root.append(act);
+}
 refresh();
 listen();
+spotter();
 setInterval(refresh, 1000);
 setInterval(listen, 250);
+setInterval(spotter, 3000);
 </script>
 </body>
 </html>
