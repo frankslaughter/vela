@@ -1,0 +1,6 @@
+{
+  "name": "vela-signalk",
+  "private": true,
+  "description": "Signal K for the Vela base station. Installed here, not globally: npm install in this folder.",
+  "dependencies": { "signalk-server": "2.38.0" }
+}

@@ -24,6 +24,7 @@ Tool = Literal[
     "position",  # where we are
     "last",      # where the last event of a kind was
     "help",      # what the assistant can do
+    "answer",    # yes or no to the tracker's one question: "notes" is "yes" or "no"
     "unknown",   # nothing the assistant knows how to do
 ]
 

@@ -12,6 +12,13 @@ there each talker's audio is cut into utterances, each is matched against the cr
 becomes a provisional log entry with a readback in that one ear and the seconds of audio around
 it kept as a clip. The helm can switch the spotter off; the switch is the room's metadata.
 
+The fight tracker (Stage 6) reads the boat's movement from Signal K, one sample a second, and
+keeps five states: trolling, circling, chasing, backing, resuming. It confirms a hookup called
+in the minutes before a fight shows in the track, confirms and places a release called during a
+back-down, and when the boat backed down with nothing logged asks the captain, once: "You
+backed down at 10:42 with nothing logged. Was that a fish?" The 1 Hz track is kept all day with
+the state beside each sample, which with the confirmed events is the labelled movement data.
+
 Run with `assistant/start.sh`, or `server/.venv/bin/python assistant/vela_assistant.py`.
 Models are loaded at start and warmed up, so the first request is not slow.
 """
@@ -36,8 +43,9 @@ import settings as config
 from actions import Action
 from fishlog import FishLog
 from grammar import parse_all
-from position import Position
+from position import Feed, Position
 from segmenter import Segmenter
+from tracker import Tracker, Transition
 from spotter import Spotter, said as readback
 from stt import CREW_VOCABULARY, SAMPLE_RATE, Transcriber
 from tools import Message, Person, Tools
@@ -89,6 +97,13 @@ class Assistant:
         self.confirm_seconds = float(a["spotter_confirm_minutes"]) * 60
         self.clips_dir = HERE / a["clips_dir"]
         self.spotted_log = HERE / a["log_dir"] / "spotted.jsonl"
+        # The fight tracker, on Signal K's feed.
+        self.tracker = Tracker()
+        self.feed = Feed(a["signalk_url"])
+        self.captain = a["captain"]
+        self.track_dir = HERE / a["track_dir"]
+        self.asked_fight: Optional[int] = None   # the fight the one question was asked about
+        self.tools.witness = self.witnessed
 
     # MARK: - Models
 
@@ -130,6 +145,7 @@ class Assistant:
                      ", spotting the crew's calls" if self.spotting.get(channel) else "")
         if self.spotting:
             self._spawn(self._confirm_loop())
+        self._spawn(self._track_loop())
 
     def _wire(self, room: rtc.Room, channel: str) -> None:
         @room.on("participant_connected")
@@ -253,7 +269,8 @@ class Assistant:
             if self.brain is not None:
                 state = {"channels": self.settings["channels"], "requester": seat.name,
                          "people": [{"name": p.name, "channel": p.channel} for p in self.people() if p.identity != seat.identity],
-                         "log": self.log.today_for_context()}
+                         "log": self.log.today_for_context(), "boat": self.tracker.describe() if self.feed.connected else "no feed",
+                         "question pending": bool(self.tools.question)}
                 started = time.monotonic()
                 actions = await asyncio.to_thread(self.brain.decide, text, state)
                 timings["model"] = time.monotonic() - started
@@ -292,6 +309,7 @@ class Assistant:
                               notes=a.notes, status="provisional", source="spotter")
             clip = self._save_clip(ev.id, seat, audio, text, a)
             self.log.set_clip(ev.id, clip)
+            self.witnessed(ev)
             line["event_id"], line["clip"] = ev.id, clip
             await self.tell(Message(seat.identity, readback(a)))
             log.info("%s called \"%s\" -> %s (provisional, #%d)", seat.name, text, ev.said(), ev.id)
@@ -327,6 +345,72 @@ class Assistant:
             await asyncio.sleep(15)
             for ev in self.log.confirm_older_than(self.confirm_seconds):
                 log.info("Confirmed #%d: %s", ev.id, ev.said())
+
+    # MARK: - The fight tracker
+
+    async def _track_loop(self) -> None:
+        """Every sample from Signal K goes through the tracker and into the day's track file."""
+        async for s in self.feed.samples():
+            transitions = self.tracker.feed(s)
+            for t in transitions:
+                await self._moved(t)
+            day = time.strftime("%Y-%m-%d", time.localtime(s.at))
+            self.track_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.track_dir / f"{day}.jsonl", "a") as f:
+                f.write(json.dumps({"at": round(s.at, 1), "lat": round(s.lat, 6), "lon": round(s.lon, 6), "sog": round(s.sog, 2),
+                                    "cog": round(s.cog, 1), "hdg": None if s.heading is None else round(s.heading, 1),
+                                    "rpm": None if s.rpm is None else round(s.rpm), "state": self.tracker.state}) + "\n")
+
+    async def _moved(self, t: Transition) -> None:
+        """What a change of state means for the log."""
+        log.info("Boat: %s -> %s", t.before.lower(), t.after.lower())
+        fight = self.tracker.fight
+        here = {"lat": self.tracker.last.lat, "lon": self.tracker.last.lon} if self.tracker.last else None
+        if t.after in ("CIRCLING", "CHASING", "BACKING") and t.before in ("TROLLING", "RESUMING"):
+            # The fight shows in the track: a hookup called in the last few minutes is confirmed without
+            # asking. One already confirmed by the minutes passing gets the note too: it is the label.
+            for ev in self.log.since(5 * 60, ("hookup",)):
+                if "by the boat" not in (ev.notes or ""):
+                    self.log.confirm(ev.id, f"confirmed by the boat {t.after.lower()}", here)
+                    log.info("Confirmed #%d by the boat %s: %s", ev.id, t.after.lower(), ev.said())
+        if t.before == "BACKING" and fight is not None and fight.backdowns:
+            bd = fight.backdowns[-1]
+            # A back-down with nothing logged in the half hour before it: the one question, once a fight.
+            if not self.log.since(30 * 60, ("hookup", "catch", "lost")) and self.asked_fight != id(fight):
+                self.asked_fight = id(fight)
+                when = time.strftime("%H:%M", time.localtime(bd.started))
+                self.tools.question = {"at": bd.started, "position": {"lat": bd.where[0], "lon": bd.where[1]} if bd.where else here}
+                await self.ask_captain(f"You backed down at {when} with nothing logged. Was that a fish?")
+        if t.after == "TROLLING" and t.before == "RESUMING":
+            self.spotter.mark_setup(None, time.time())  # lines going back out: a minute of setup talk
+            done = self.tracker.fights[-1] if self.tracker.fights else None
+            if done is not None:
+                log.info("Fight over: %d back-down(s), %s, %.0f s", done.fish, "a chase" if done.chased else "circling" if done.circled else "a straight fight",
+                         (done.ended or time.time()) - done.started)
+
+    def witnessed(self, ev) -> None:
+        """A new log entry: a release called during or just after a back-down is confirmed and placed."""
+        if ev.event != "catch" or self.tracker.last is None:
+            return
+        fight = self.tracker.fight
+        backing = self.tracker.state == "BACKING"
+        just_after = fight is not None and fight.backdowns and fight.backdowns[-1].ended and ev.at - fight.backdowns[-1].ended <= 120
+        if (backing or just_after) and "by the back-down" not in (ev.notes or ""):
+            here = {"lat": self.tracker.last.lat, "lon": self.tracker.last.lon}
+            self.log.confirm(ev.id, "confirmed by the back-down", here)
+            log.info("Confirmed #%d by the back-down: %s", ev.id, ev.said())
+
+    async def ask_captain(self, words: str) -> None:
+        """In the captain's ear by name; without a captain named, everyone on the first channel hears it."""
+        ears = [s for s in self.seats.values() if self.captain and s.name.lower() == self.captain.lower()]
+        if not ears:
+            ears = [s for s in self.seats.values() if s.channel == self.settings["channels"][0]]
+        if not ears:
+            log.info("Nobody to ask: \"%s\"", words)
+            return
+        for seat in ears:
+            await self.tell(Message(seat.identity, words))
+        log.info("Asked %s: \"%s\"", ", ".join(s.name for s in ears), words)
 
     async def tell(self, message: Message) -> None:
         seat = self.seats.get(message.identity)

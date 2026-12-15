@@ -59,6 +59,10 @@ class Tools:
         self.log = log
         self.position = position
         self.people = people
+        # The fight tracker (Stage 6): told of every entry logged, so it can confirm one the boat's
+        # movement agrees with; and its one question, waiting for a yes or a no.
+        self.witness: Optional[Callable[[Event], None]] = None
+        self.question: Optional[dict] = None   # {"at": epoch of the back-down, "position": {...}}
 
     def find(self, who: Optional[str], requester: Person) -> Optional[Person]:
         if not who or who == "me":
@@ -131,6 +135,8 @@ class Tools:
                 return Outcome(Message(requester.identity, "Log what? A raised fish, a bite, a hookup, a catch or a lost fish."), done="log without event")
             ev = self.log.add(requester.name, action.event, action.species, action.count or 1, action.spread, action.outcome,
                               transcript, await self.position.current())
+            if self.witness:
+                self.witness(ev)
             return Outcome(Message(requester.identity, f"Logged: {ev.said()}. {self._tally_line(ev.event)}"), done=f"logged {ev.said()}", event=ev)
 
         if tool == "correct":
@@ -181,6 +187,19 @@ class Tools:
 
         if tool == "help":
             return Outcome(Message(requester.identity, HELP), done="help")
+
+        if tool == "answer":
+            q, self.question = self.question, None
+            if q is None:
+                return Outcome(Message(requester.identity, "I haven't asked anything."), done="answer without a question")
+            when = time.strftime("%H:%M", time.localtime(q["at"]))
+            if action.notes == "yes":
+                ev = self.log.add(requester.name, "hookup", None, 1, None, None, transcript, q.get("position"),
+                                  notes=f"back-down at {when} with nothing logged; {requester.name} said it was a fish",
+                                  source="tracker", at=q["at"])
+                return Outcome(Message(requester.identity, f"Logged a hookup at {when}. Say caught or lost if you know."),
+                               done=f"back-down at {when} was a fish", event=ev)
+            return Outcome(Message(requester.identity, "Okay, not a fish."), done=f"back-down at {when} was not a fish")
 
         return Outcome(Message(requester.identity, f"I heard: {transcript}. I don't know what to do with that."), done="unknown")
 

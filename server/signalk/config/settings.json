@@ -1,0 +1,19 @@
+{
+  "vessel": { "name": "Vela base station" },
+  "port": 3000,
+  "ssl": false,
+  "mdns": false,
+  "interfaces": { "tcp": false, "nmea-tcp": false },
+  "pipedProviders": [
+    {
+      "id": "gateway",
+      "enabled": true,
+      "pipeElements": [
+        { "type": "providers/udp", "options": { "port": 10110 } },
+        { "type": "providers/nmea0183-signalk",
+          "optionMappings": [ { "fromAppProperty": "selfId", "toOption": "selfId" },
+                              { "fromAppProperty": "selfType", "toOption": "selfType" } ] }
+      ]
+    }
+  ]
+}

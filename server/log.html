@@ -115,6 +115,7 @@ function card(r) {
   top.append(el("span", "when", hhmm(r.at)), el("span", "who", r.reporter));
   // Heard on the crew channel by the spotter, rather than asked for; provisional until the minutes pass.
   if (r.source === "spotter") top.append(el("span", "badge heard", "heard"));
+  if (r.source === "tracker") top.append(el("span", "badge heard", "from the track"));
   if (r.status === "provisional") top.append(el("span", "badge provisional", "provisional"));
   if (r.lat != null) top.append(el("span", "said", r.lat.toFixed(3) + ", " + r.lon.toFixed(3)));
   row.append(top);

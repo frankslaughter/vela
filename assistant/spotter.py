@@ -83,6 +83,7 @@ class Spotter:
         self.default_species = default_species
         self.talkers: dict[str, Talker] = {}
         self.last_call: tuple[str, Optional[str], Optional[int], float] = ("", None, None, 0.0)  # event, spread, count, when
+        self.setup_until = 0.0  # for everyone, including talkers not heard yet: after "lines out" or a fight
 
     def talker(self, who: str) -> Talker:
         return self.talkers.setdefault(who, Talker())
@@ -90,6 +91,7 @@ class Spotter:
     def mark_setup(self, who: Optional[str] = None, now: Optional[float] = None) -> None:
         """Lines out or back out, by anyone: setup talk follows for everyone."""
         now = now or time.time()
+        self.setup_until = now + SETUP_SECONDS
         for t in self.talkers.values():
             t.setup_until = now + SETUP_SECONDS
         if who:
@@ -150,7 +152,7 @@ class Spotter:
             # A position on its own is a raised fish at that position, unless it is a line being handled.
             if any(f" {p} " in text for p in DEPLOY_WORDS):
                 return Spotted(None, "a line being handled, not a fish", ignored=spread)
-            if now < talker.setup_until:
+            if now < max(talker.setup_until, self.setup_until):
                 return Spotted(None, "setup talk after lines out", ignored=spread)
             event = "raised"
         if event is None:

@@ -143,6 +143,22 @@ def parse_all(transcript: str, channels: list[str]) -> list[Action]:
     return [whole] if whole else []
 
 
+YES_WORDS = ("yes", "yeah", "yep", "yup", "it was", "that was a fish", "was a fish", "a fish", "affirmative", "correct")
+NO_WORDS = ("no", "nope", "nah", "not a fish", "wasn't a fish", "wasn't", "just turning", "we were turning", "negative")
+
+
+def parse_answer(words: list[str]) -> Optional[Action]:
+    """A short yes or no, for the tracker's question. Anything longer is not an answer."""
+    if not words or len(words) > 8:
+        return None
+    text = f" {' '.join(words)} "
+    if any(f" {p} " in text for p in NO_WORDS):
+        return Action(tool="answer", notes="no")
+    if any(f" {p} " in text for p in YES_WORDS):
+        return Action(tool="answer", notes="yes")
+    return None
+
+
 def parse(transcript: str, channels: list[str]) -> Optional[Action]:
     """One command in the words, or None."""
     words = normalize(transcript)
@@ -221,4 +237,4 @@ def parse(transcript: str, channels: list[str]) -> Optional[Action]:
 
     if any(p in f" {text} " for p in (" what can you do ", " help ", " what do you do ")):
         return Action(tool="help")
-    return None
+    return parse_answer(words)

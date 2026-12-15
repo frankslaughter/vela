@@ -96,8 +96,8 @@ class FishLog:
 
     def add(self, reporter: str, event: str, species: Optional[str], count: Optional[int], spread: Optional[str],
             outcome: Optional[str], transcript: str, position: Optional[dict] = None, notes: Optional[str] = None,
-            status: str = "confirmed", source: str = "ask", clip: Optional[str] = None) -> Event:
-        at = time.time()
+            status: str = "confirmed", source: str = "ask", clip: Optional[str] = None, at: Optional[float] = None) -> Event:
+        at = at or time.time()
         pos = position or {}
         cur = self.db.execute(
             "INSERT INTO events (at, day, lat, lon, sog, cog, depth, temp, reporter, event, species, count, spread, outcome,"
@@ -108,6 +108,25 @@ class FishLog:
         )
         self.db.commit()
         return self.get(cur.lastrowid)
+
+    def since(self, seconds: float, events: tuple[str, ...] = ()) -> list[Event]:
+        """Live entries of these kinds in the last seconds, oldest first."""
+        rows = self.db.execute("SELECT * FROM events WHERE deleted = 0 AND at >= ? ORDER BY at", (time.time() - seconds,)).fetchall()
+        return [self._event(r) for r in rows if not events or r["event"] in events]
+
+    def confirm(self, event_id: int, note: Optional[str] = None, position: Optional[dict] = None) -> Optional[Event]:
+        """The tracker agreed: the entry stands, with how it was confirmed noted, and a position if it had none."""
+        ev = self.get(event_id)
+        if ev is None:
+            return None
+        notes = ev.notes
+        if note:
+            notes = f"{ev.notes}; {note}" if ev.notes else note
+        self.db.execute("UPDATE events SET status = 'confirmed', notes = ? WHERE id = ?", (notes, event_id))
+        if position and ev.lat is None:
+            self.db.execute("UPDATE events SET lat = ?, lon = ? WHERE id = ?", (position.get("lat"), position.get("lon"), event_id))
+        self.db.commit()
+        return self.get(event_id)
 
     def confirm_older_than(self, seconds: float) -> list[Event]:
         """Provisional entries that have stood uncorrected this long become confirmed."""
@@ -144,7 +163,7 @@ class FishLog:
                      notes=f"count set to {total}, was {before}")
         return before, total
 
-    def get(self, event_id: int) -> Event:
+    def get(self, event_id: int) -> Optional[Event]:
         return self._event(self.db.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone())
 
     @staticmethod

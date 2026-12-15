@@ -34,6 +34,9 @@ DEFAULTS = {
     "spotter_confirm_minutes": 3,
     "target_species": "sailfish",
     "clips_dir": "data/clips",
+    # The fight tracker: who gets its one question, and where the 1 Hz track is kept.
+    "captain": "",
+    "track_dir": "data/track",
     # The grammar logs every transcript, the action and the timing here, relative to this folder.
     "log_dir": "logs",
 }

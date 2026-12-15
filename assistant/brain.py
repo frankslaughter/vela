@@ -34,6 +34,7 @@ Tools:
 - position: where the boat is; "notes": "mark" to mark the spot.
 - last: where the last event of a kind was: {"tool": "last", "event": "bite"}.
 - help: what you can do.
+- answer: a plain yes or no to the question the assistant asked about a back-down: {"tool": "answer", "notes": "yes"} or "no". Only when the state block shows a question is pending.
 - unknown: anything else, including chat, remarks and questions these tools cannot answer.
 
 Use a tool when the meaning is clear. Log only when they state that a fishing event happened: a fish raised, a bite, a hookup, a catch or a fish lost. An instruction to someone ("pull it in", "tell the crew", "bring the teaser in"), a plan, a complaint, an observation that nothing happened, or a remark is never a log entry: it is unknown. When unsure between log and unknown, answer unknown, because a wrong entry costs a fish and unknown costs nothing. Include only the fields that were said; leave every other field out. Never invent names, species, counts or spread positions.
