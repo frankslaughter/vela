@@ -3,9 +3,12 @@
 #
 #   server/start.sh
 #
-# Ctrl-C stops both. If one stops by itself, the other is stopped too.
-# LiveKit reads the Mac's address when it starts, so run this again after changing networks.
-# Ports and keys come from settings.toml.
+# Ctrl-C stops both. If one stops by itself, the other is stopped too. The audio server is
+# restarted by itself when the Mac's address changes (launchd/livekit.sh). Ports and keys come
+# from settings.toml.
+#
+# This is the way to run Vela from a terminal, to watch it. On the boat it runs as launch agents
+# instead, started at login and restarted when a part stops: server/launchd/install.sh.
 
 cd "$(dirname "$0")" || exit 1
 
@@ -15,7 +18,8 @@ cd "$(dirname "$0")" || exit 1
 # out ("Too many open files"), which made the test voices leave and rejoin.
 ulimit -n 4096 2>/dev/null
 
-# Shell variables from settings.toml: CONTROL_PORT, LIVEKIT_PORT, LIVEKIT_CONFIG.
+# Shell variables from settings.toml: CONTROL_PORT, LIVEKIT_PORT. The audio server's own
+# configuration is built by launchd/livekit.sh from the same file.
 eval "$(.venv/bin/python - <<'PY'
 import shlex
 import control
@@ -25,19 +29,11 @@ s = control.SETTINGS
 # as soon as two phones use it: see control.py.
 if s["livekit_udp_port_range"]:
     first, last = s["livekit_udp_port_range"]
-    udp = f"  port_range_start: {first}\n  port_range_end: {last}\n"
     udp_note = f"Each connection gets its own UDP port, from {first} to {last}."
 else:
-    udp = f"  udp_port: {s['livekit_udp_port']}\n"
     udp_note = f"Every phone shares UDP port {s['livekit_udp_port']}. This loses audio when two phones are on."
-config = (
-    f"port: {s['livekit_port']}\n"
-    f"rtc:\n  tcp_port: {s['livekit_tcp_port']}\n{udp}"
-    f"keys:\n  {s['api_key']}: {s['api_secret']}\n"
-)
 print(f"CONTROL_PORT={s['control_port']}")
 print(f"LIVEKIT_PORT={s['livekit_port']}")
-print(f"LIVEKIT_CONFIG={shlex.quote(config)}")
 print(f"BOAT_NAME={shlex.quote(s['boat_name'])}")
 print(f"UDP_NOTE={shlex.quote(udp_note)}")
 PY
@@ -46,8 +42,8 @@ PY
 
 for port in "$LIVEKIT_PORT" "$CONTROL_PORT"; do
     if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
-        echo "Port $port is already in use. Vela is probably running in another window."
-        echo "Stop it there with Ctrl-C, then run this again."
+        echo "Port $port is already in use. Vela is probably running in another window, or installed"
+        echo "as launch agents (server/launchd/status.sh). Stop it there, then run this again."
         exit 1
     fi
 done
@@ -56,7 +52,7 @@ mkdir -p logs
 # A second copy on other ports, for testing, keeps its own log.
 LIVEKIT_LOG=logs/livekit.log
 [ "$LIVEKIT_PORT" = 7880 ] || LIVEKIT_LOG="logs/livekit-$LIVEKIT_PORT.log"
-livekit-server --dev --bind 0.0.0.0 --config-body "$LIVEKIT_CONFIG" > "$LIVEKIT_LOG" 2>&1 &
+launchd/livekit.sh > "$LIVEKIT_LOG" 2>&1 &
 LIVEKIT_PID=$!
 CONTROL_PID=
 SIGNALK_PID=
@@ -72,17 +68,12 @@ if [ -x signalk/node_modules/.bin/signalk-server ]; then
     fi
 fi
 
-# A sleeping base station is no base station: keep the Mac from going to sleep by itself
-# while Vela runs. The display may still sleep, and closing the lid still sleeps the Mac.
-AWAKE_PID=
-if command -v caffeinate >/dev/null 2>&1; then
-    caffeinate -i &
-    AWAKE_PID=$!
-fi
+# The Mac is kept awake by launchd/livekit.sh while the audio server runs. The display may still
+# sleep, and closing the lid still sleeps the Mac.
 
 stop_all() {
     trap - INT TERM EXIT
-    kill "$LIVEKIT_PID" $CONTROL_PID $AWAKE_PID $SIGNALK_PID 2>/dev/null
+    kill "$LIVEKIT_PID" $CONTROL_PID $SIGNALK_PID 2>/dev/null
     wait 2>/dev/null
 }
 trap 'stop_all; echo; echo "Vela stopped."; exit 0' INT TERM
@@ -103,11 +94,11 @@ done
 echo "Vela is starting for \"$BOAT_NAME\"."
 echo "  Audio server is up. Its log is server/$LIVEKIT_LOG"
 echo "  $UDP_NOTE"
-echo "  Roster: http://$(scutil --get LocalHostName).local:$CONTROL_PORT"
+echo "  Dashboard: http://$(scutil --get LocalHostName).local:$CONTROL_PORT"
 echo "  Test bench: http://$(scutil --get LocalHostName).local:$CONTROL_PORT/test"
 echo "  The assistant is separate: assistant/start.sh, once this is up."
 [ -n "$SIGNALK_PID" ] && echo "  Signal K is up at http://localhost:3000, listening for NMEA 0183 on UDP 10110. Its log is server/logs/signalk.log"
-[ -n "$AWAKE_PID" ] && echo "  The Mac will not go to sleep by itself while this runs."
+echo "  The Mac will not go to sleep by itself while this runs, and the audio server restarts when the Mac's address changes."
 echo "  Ctrl-C stops both."
 echo
 

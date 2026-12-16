@@ -87,6 +87,8 @@ def load_settings() -> dict:
         "log_db": str(HERE.parent / "assistant" / s.get("assistant", {}).get("log_db", "data/fishlog.sqlite")),
         "clips_dir": str(HERE.parent / "assistant" / s.get("assistant", {}).get("clips_dir", "data/clips")),
         "spotter_channels": [c for c in s.get("assistant", {}).get("spotter_channels", ["crew"]) if c in channels],
+        # The 1 Hz track the assistant writes, one file a day, for the dashboard's map.
+        "track_dir": str(HERE.parent / "assistant" / s.get("assistant", {}).get("track_dir", "data/track")),
     }
 
 
@@ -452,9 +454,85 @@ async def roster_page() -> FileResponse:
     return FileResponse(HERE / "roster.html", headers={"Cache-Control": "no-cache"})
 
 
-# MARK: - The fishing log page
+# MARK: - The track, for the dashboard's map
 
 DAY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class TrackReader:
+    """The day's 1 Hz track as the assistant writes it, read as it grows.
+
+    One file a day, one JSON line a sample. The page asks every few seconds; only the bytes written
+    since the last look are parsed, and the day's points are kept in memory.
+    """
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.day: str | None = None
+        self.offset = 0
+        self.points: list[dict] = []
+
+    def read(self, day: str) -> list[dict]:
+        path = self.folder / f"{day}.jsonl"
+        if day != self.day:
+            self.day, self.offset, self.points = day, 0, []
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            self.offset, self.points = 0, []
+            return self.points
+        if size < self.offset:  # the file was replaced: start over
+            self.offset, self.points = 0, []
+        if size > self.offset:
+            with open(path, "rb") as f:
+                f.seek(self.offset)
+                chunk = f.read(size - self.offset)
+            # The assistant may be mid-line; the rest of that line comes next time.
+            cut = chunk.rfind(b"\n")
+            if cut < 0:
+                return self.points
+            for line in chunk[: cut + 1].splitlines():
+                try:
+                    self.points.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+            self.offset += cut + 1
+        return self.points
+
+
+tracks = TrackReader(Path(SETTINGS["track_dir"]))
+LIVE_SECONDS = 15  # a sample this fresh means the feed is live
+
+
+@app.get("/api/track")
+async def track(day: str | None = None, after: float = 0.0, limit: int = 2000) -> dict:
+    """The day's track for the map: points after a time, thinned to a limit but keeping every change of state."""
+    if day is not None and not DAY_PATTERN.match(day):
+        raise HTTPException(400, "day is YYYY-MM-DD")
+    day = day or FishLog.day(time.time())
+    points = tracks.read(day)
+    fresh = [p for p in points if p["at"] > after] if after else points
+    limit = max(10, min(limit, 20000))
+    if len(fresh) > limit:
+        step = len(fresh) / limit
+        kept, nxt = [], 0.0
+        for i, p in enumerate(fresh):
+            if i >= nxt or (i and p["state"] != fresh[i - 1]["state"]) or i == len(fresh) - 1:
+                kept.append(p)
+                if i >= nxt:
+                    nxt += step
+        fresh = kept
+    latest = points[-1] if points else None
+    return {
+        "day": day,
+        "points": [[p["at"], p["lat"], p["lon"], p["sog"], p.get("hdg"), p["state"]] for p in fresh],
+        "latest": latest,
+        "live": bool(latest) and time.time() - latest["at"] < LIVE_SECONDS,
+        "total": len(points),
+    }
+
+
+# MARK: - The fishing log page
 
 
 @app.get("/log")

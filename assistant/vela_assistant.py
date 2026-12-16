@@ -103,6 +103,8 @@ class Assistant:
         self.captain = a["captain"]
         self.track_dir = HERE / a["track_dir"]
         self.asked_fight: Optional[int] = None   # the fight the one question was asked about
+        self.quiet_seconds = float(a["backdown_unlogged_minutes"]) * 60  # nothing logged this long before a back-down: ask
+        self.closing = False
         self.tools.witness = self.witnessed
 
     # MARK: - Models
@@ -130,24 +132,55 @@ class Assistant:
 
     async def connect(self) -> None:
         for channel in self.settings["channels"]:
-            room = rtc.Room()
-            self._wire(room, channel)
-            await room.connect(config.livekit_url(self.settings), self.token(channel),
-                               rtc.RoomOptions(auto_subscribe=True))
-            self.rooms[channel] = room
-            self._read_switch(channel, room.metadata)
-            for p in room.remote_participants.values():
-                self._seat(p, channel)
-                for pub in p.track_publications.values():
-                    if pub.track is not None and pub.kind == rtc.TrackKind.KIND_AUDIO:
-                        self._listen(pub.track, p, channel)
-            log.info("On %s with %d others%s", channel, len(room.remote_participants),
-                     ", spotting the crew's calls" if self.spotting.get(channel) else "")
+            await self._join(channel)
         if self.spotting:
             self._spawn(self._confirm_loop())
         self._spawn(self._track_loop())
 
+    async def _join(self, channel: str) -> None:
+        """Takes the seat in a channel, waiting for the audio server if it is not up yet.
+
+        At login the assistant may start before the audio server answers, and the server restarts
+        by itself when the Mac's address changes; neither is a reason to give up.
+        """
+        complained = False
+        while True:
+            room = rtc.Room()
+            self._wire(room, channel)
+            try:
+                await room.connect(config.livekit_url(self.settings), self.token(channel),
+                                   rtc.RoomOptions(auto_subscribe=True))
+                break
+            except Exception as e:
+                if not complained:
+                    log.warning("The audio server is not answering for %s (%s); trying again every 3 s", channel, e)
+                    complained = True
+                await asyncio.sleep(3)
+        self.rooms[channel] = room
+        self._read_switch(channel, room.metadata)
+        for p in room.remote_participants.values():
+            self._seat(p, channel)
+            for pub in p.track_publications.values():
+                if pub.track is not None and pub.kind == rtc.TrackKind.KIND_AUDIO:
+                    self._listen(pub.track, p, channel)
+        log.info("On %s with %d others%s", channel, len(room.remote_participants),
+                 ", spotting the crew's calls" if self.spotting.get(channel) else "")
+
+    async def _rejoin(self, channel: str) -> None:
+        """The audio server went away: everyone in that channel is gone until it is back."""
+        for identity in [i for i, s in self.seats.items() if s.channel == channel]:
+            del self.seats[identity]
+        await asyncio.sleep(2)
+        await self._join(channel)
+
     def _wire(self, room: rtc.Room, channel: str) -> None:
+        @room.on("disconnected")
+        def on_disconnected(*_):
+            if self.closing or self.rooms.get(channel) is not room:
+                return
+            log.warning("Lost the audio server on %s; rejoining when it is back", channel)
+            self._spawn(self._rejoin(channel))
+
         @room.on("participant_connected")
         def on_connected(p: rtc.RemoteParticipant):
             self._seat(p, channel)
@@ -376,7 +409,7 @@ class Assistant:
         if t.before == "BACKING" and fight is not None and fight.backdowns:
             bd = fight.backdowns[-1]
             # A back-down with nothing logged in the half hour before it: the one question, once a fight.
-            if not self.log.since(30 * 60, ("hookup", "catch", "lost")) and self.asked_fight != id(fight):
+            if not self.log.since(self.quiet_seconds, ("hookup", "catch", "lost")) and self.asked_fight != id(fight):
                 self.asked_fight = id(fight)
                 when = time.strftime("%H:%M", time.localtime(bd.started))
                 self.tools.question = {"at": bd.started, "position": {"lat": bd.where[0], "lon": bd.where[1]} if bd.where else here}
@@ -433,6 +466,7 @@ class Assistant:
                  line["stt_s"], f", model {line['model_s']:.2f}" if timings.get("model") else "")
 
     async def close(self) -> None:
+        self.closing = True
         for task in list(self.tasks):
             task.cancel()
         for room in self.rooms.values():

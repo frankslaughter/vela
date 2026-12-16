@@ -29,3 +29,4 @@ spotter_channels = ["crew"]                             # where the crew's calls
 spotter_confirm_minutes = 3                             # a spotted entry stays provisional this long, in case of "scratch that"
 target_species = "sailfish"                             # assumed when a call names no species
 captain = ""                                            # whose ear gets "was that a fish?"; empty: everyone on the first channel
+backdown_unlogged_minutes = 30                          # a back-down with nothing logged this long before it earns that question

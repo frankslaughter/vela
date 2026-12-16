@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vela roster</title>
+<title>Vela</title>
 <style>
   :root {
     --bg: #f4f6f8; --card: #ffffff; --ink: #10202c; --dim: #5d6f7c; --line: #dbe2e8;
@@ -75,17 +75,43 @@
   #spotter { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; color: var(--dim); font-size: 16px; min-height: 44px; }
   #spotter .on { color: var(--live); font-weight: 600; }
   #spotter .off { color: var(--muted); font-weight: 600; }
+  /* The helm dashboard: what the boat is doing, the day's tally, and the track with the fish on it. */
+  #boatline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin: 0 0 16px; color: var(--dim); font-size: 17px;
+              font-variant-numeric: tabular-nums; min-height: 1.4em; }
+  #boatline .st { font-weight: 700; font-size: 20px; }
+  .st-TROLLING { color: var(--live); } .st-CIRCLING { color: #c77d00; } .st-CHASING { color: var(--muted); }
+  .st-BACKING { color: var(--forced); } .st-RESUMING { color: var(--talk); }
+  h2 a { float: right; letter-spacing: 0; text-transform: none; font-size: 15px; padding: 0; }
+  #tally { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; min-height: 36px; }
+  .chip { background: var(--chip); border-radius: 999px; padding: 6px 12px; font-size: 16px; font-weight: 600; }
+  .chip.species { background: var(--talk-bg); color: var(--talk); }
+  #map { display: block; width: 100%; aspect-ratio: 8 / 5; }
+  #map .trk { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  #map .boat { fill: var(--ink); stroke: var(--card); stroke-width: 2; }
+  #map .bow { stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+  #map .pin circle { stroke: var(--card); stroke-width: 2; }
+  #map text { font: 600 13px -apple-system, system-ui, sans-serif; fill: var(--ink);
+              paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
+  #map .dim { fill: var(--dim); font-weight: 400; }
+  #map .scale { stroke: var(--dim); stroke-width: 2; }
+  #legend { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 10px 16px; color: var(--dim); font-size: 14px; border-top: 1px solid var(--line); }
+  #legend i { display: inline-block; width: 18px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  #legend b { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; margin-right: 6px; }
 </style>
 </head>
 <body>
 <main>
   <header><h1 id="boat">Vela</h1><span id="count"></span><a class="nav" href="/log">Fishing log</a></header>
+  <!-- The helm dashboard: this page is the first one. What the boat is doing comes from the track the assistant writes. -->
   <!-- The test bench, for one person testing several phones, is at /test -->
   <div id="status"><span id="pulse"></span><span id="status-text">Connecting</span></div>
   <div id="problem"></div>
   <!-- The spotter: the assistant logging the crew's calls from the crew channel. One switch for the helm. -->
   <div id="spotter"></div>
+  <div id="boatline"></div>
   <div id="channels"></div>
+  <section><h2>Today <a class="nav" href="/log">Fishing log</a></h2><div id="tally"></div></section>
+  <section><h2 id="trackhead">Track</h2><svg id="map" viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg"></svg><div id="legend"></div></section>
 </main>
 <script>
 const el = (tag, cls, text) => {
@@ -153,7 +179,7 @@ async function refresh() {
     return;
   }
   document.getElementById("boat").textContent = data.boat;
-  document.title = data.boat + " roster";
+  document.title = data.boat;
   if (!data.ok) {
     problem.textContent = "The audio server is not answering, so the roster is unknown. Is LiveKit running?";
     problem.style.display = "block";
@@ -229,12 +255,170 @@ async function spotter() {
   };
   root.append(act);
 }
+
+// MARK: - The dashboard: tally, boat state and the track with the fish pinned on it
+
+const STATE_COLOR = { TROLLING: "#1a8f4c", CIRCLING: "#c77d00", CHASING: "#c0392b", BACKING: "#8c2966", RESUMING: "#0b6bcb" };
+const STATE_WORD = { TROLLING: "Trolling", CIRCLING: "Circling", CHASING: "Chasing", BACKING: "Backing down", RESUMING: "Lines back out" };
+const EVENT_COLOR = { raised: "#c77d00", bite: "#0b6bcb", hookup: "#1a8f4c", catch: "#1a8f4c", lost: "#c0392b" };
+const PLURAL = { raised: "raised", bite: "bites", hookup: "hookups", catch: "caught", lost: "lost" };
+const SINGULAR = { raised: "raised", bite: "bite", hookup: "hookup", catch: "caught", lost: "lost" };
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const deg = (d) => String(Math.round(d) % 360).padStart(3, "0") + "°";
+const svgEl = (tag, attrs) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+};
+let trackDay = null;
+let trackPts = [];   // [at, lat, lon, sog, hdg, state], today's, oldest first
+let trackAfter = 0;
+let pins = [];       // today's logged entries that have a position
+
+function paintTally(t) {
+  const root = document.getElementById("tally");
+  root.replaceChildren();
+  let any = false;
+  for (const e of ["raised", "bite", "hookup", "catch", "lost"]) {
+    if (t.events[e] === undefined) continue;
+    any = true;
+    root.append(el("span", "chip", t.events[e] + " " + (t.events[e] === 1 ? SINGULAR[e] : PLURAL[e])));
+  }
+  for (const [s, n] of Object.entries(t.species).sort((a, b) => b[1] - a[1])) root.append(el("span", "chip species", s + " " + n));
+  if (!any) root.append(el("span", "chip", "Nothing logged yet"));
+}
+
+async function today() {
+  let data;
+  try { data = await (await fetch("/api/log", { cache: "no-store" })).json(); } catch (e) { return; }
+  paintTally(data.tally);
+  pins = data.rows.filter((r) => !r.deleted && r.lat != null && r.count > 0)
+    .map((r) => ({ at: r.at, lat: r.lat, lon: r.lon, event: r.event, species: r.species }));
+  drawMap();
+}
+
+async function track() {
+  let d;
+  try { d = await (await fetch("/api/track?after=" + trackAfter, { cache: "no-store" })).json(); } catch (e) { return; }
+  if (d.day !== trackDay) { trackDay = d.day; trackPts = []; trackAfter = 0; }
+  if (d.points.length) {
+    trackPts.push(...d.points);
+    trackAfter = trackPts[trackPts.length - 1][0];
+    // A long day is thinned on this side too; the changes of state are kept.
+    if (trackPts.length > 9000) trackPts = trackPts.filter((p, i) => i % 2 === 0 || i === trackPts.length - 1 || p[5] !== trackPts[i - 1][5]);
+  }
+  const line = document.getElementById("boatline");
+  line.replaceChildren();
+  if (!d.latest) {
+    line.append(el("span", null, "No track yet today: nothing from Signal K so far"));
+  } else {
+    const l = d.latest;
+    line.append(el("span", "st st-" + l.state, STATE_WORD[l.state] || l.state), el("span", null, l.sog.toFixed(1) + " kt"),
+                el("span", null, l.hdg != null ? "heading " + deg(l.hdg) : "course " + deg(l.cog)),
+                el("span", null, d.live ? "live" : "last fix " + ago(l.at)));
+  }
+  document.getElementById("trackhead").childNodes[0].textContent =
+    trackPts.length ? "Track · " + hhmm(trackPts[0][0]) + " to " + hhmm(trackPts[trackPts.length - 1][0]) + " · " + d.total + " fixes" : "Track";
+  drawMap();
+}
+
+function drawMap() {
+  const svg = document.getElementById("map");
+  const legend = document.getElementById("legend");
+  svg.replaceChildren();
+  legend.replaceChildren();
+  const W = 800, H = 500, pad = 40;
+  if (trackPts.length < 2) {
+    const t = svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "dim" });
+    t.textContent = "The track draws here as the day goes on";
+    svg.append(t);
+    return;
+  }
+  // A flat chart of the day: metres east and north of the middle of the track, north up.
+  const lats = trackPts.map((p) => p[1]).concat(pins.map((p) => p.lat));
+  const lons = trackPts.map((p) => p[2]).concat(pins.map((p) => p.lon));
+  const latC = (Math.min(...lats) + Math.max(...lats)) / 2, lonC = (Math.min(...lons) + Math.max(...lons)) / 2;
+  const kx = 111320 * Math.cos(latC * Math.PI / 180), ky = 110574;
+  const hx = Math.max(100, (Math.max(...lons) - Math.min(...lons)) * kx / 2), hy = Math.max(100, (Math.max(...lats) - Math.min(...lats)) * ky / 2);
+  const s = Math.min((W / 2 - pad) / hx, (H / 2 - pad) / hy);
+  const X = (lon) => W / 2 + (lon - lonC) * kx * s, Y = (lat) => H / 2 - (lat - latC) * ky * s;
+
+  // The track, one path per stretch of the same state.
+  const seen = new Set();
+  let run = [], state = trackPts[0][5];
+  const flush = () => {
+    if (run.length > 1) {
+      svg.append(svgEl("path", { class: "trk", stroke: STATE_COLOR[state] || "#888",
+                                 d: run.map((p, i) => (i ? "L" : "M") + X(p[2]).toFixed(1) + " " + Y(p[1]).toFixed(1)).join(" ") }));
+      seen.add(state);
+    }
+  };
+  for (const p of trackPts) {
+    if (p[5] !== state) { run.push(p); flush(); run = [p]; state = p[5]; } else run.push(p);
+  }
+  flush();
+
+  // The fish, where they were logged. Fish logged at the same spot get their labels stepped down.
+  const placed = [];
+  for (const pin of [...pins].sort((a, b) => Y(a.lat) - Y(b.lat) || X(a.lon) - X(b.lon))) {
+    const g = svgEl("g", { class: "pin" });
+    const x = X(pin.lon), y = Y(pin.lat);
+    g.append(svgEl("circle", { cx: x, cy: y, r: pin.event === "catch" ? 9 : 7, fill: EVENT_COLOR[pin.event] || "#888" }));
+    let ly = y + 5;
+    for (const o of placed) if (Math.abs(o.x - x) < 130 && ly - o.y < 16 && ly - o.y > -16) ly = o.y + 16;
+    placed.push({ x, y: ly });
+    const t = svgEl("text", { x: x + 12, y: ly });
+    t.textContent = (pin.event === "catch" ? "caught" : pin.event) + " " + hhmm(pin.at);
+    g.append(t);
+    svg.append(g);
+  }
+
+  // The boat, with its heading.
+  const last = trackPts[trackPts.length - 1];
+  const bx = X(last[2]), by = Y(last[1]);
+  const hdg = (last[4] != null ? last[4] : 0) * Math.PI / 180;
+  svg.append(svgEl("line", { class: "bow", x1: bx, y1: by, x2: bx + 18 * Math.sin(hdg), y2: by - 18 * Math.cos(hdg) }));
+  svg.append(svgEl("circle", { class: "boat", cx: bx, cy: by, r: 7 }));
+
+  // A scale bar, in metres or miles, and north.
+  const choices = [[50, "50 m"], [100, "100 m"], [200, "200 m"], [500, "500 m"], [926, "0.5 nm"], [1852, "1 nm"], [3704, "2 nm"], [9260, "5 nm"], [18520, "10 nm"]];
+  const want = (W / 4) / s;
+  const [metres, label] = choices.reduce((best, c) => Math.abs(c[0] - want) < Math.abs(best[0] - want) ? c : best);
+  const len = metres * s;
+  svg.append(svgEl("path", { class: "scale", d: `M${pad} ${H - pad} h${len} M${pad} ${H - pad - 6} v12 M${pad + len} ${H - pad - 6} v12` }));
+  const st = svgEl("text", { x: pad + len / 2, y: H - pad - 10, "text-anchor": "middle", class: "dim" });
+  st.textContent = label;
+  svg.append(st);
+  const n = svgEl("text", { x: W - pad, y: pad, "text-anchor": "middle", class: "dim" });
+  n.textContent = "N";
+  svg.append(n);
+  svg.append(svgEl("path", { class: "scale", d: `M${W - pad} ${pad + 28} v-20 l-5 6 m5 -6 l5 6` }));
+
+  for (const st of ["TROLLING", "CIRCLING", "CHASING", "BACKING", "RESUMING"]) {
+    if (!seen.has(st)) continue;
+    const item = el("span");
+    const sw = el("i"); sw.style.background = STATE_COLOR[st];
+    item.append(sw, document.createTextNode(STATE_WORD[st]));
+    legend.append(item);
+  }
+  if (pins.length) {
+    const item = el("span");
+    const dot = el("b"); dot.style.background = EVENT_COLOR.hookup;
+    item.append(dot, document.createTextNode("a fish, where it was logged"));
+    legend.append(item);
+  }
+}
+
 refresh();
 listen();
 spotter();
+today();
+track();
 setInterval(refresh, 1000);
 setInterval(listen, 250);
 setInterval(spotter, 3000);
+setInterval(today, 5000);
+setInterval(track, 3000);
 </script>
 </body>
 </html>

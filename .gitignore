@@ -35,3 +35,6 @@ latency-*.m4a
 server/signalk/node_modules/
 server/signalk/config/*
 !server/signalk/config/settings.json
+
+# Stage 7: the TestFlight archive and export (ios/archive.sh)
+ios/build/

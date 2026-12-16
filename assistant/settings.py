@@ -37,6 +37,7 @@ DEFAULTS = {
     # The fight tracker: who gets its one question, and where the 1 Hz track is kept.
     "captain": "",
     "track_dir": "data/track",
+    "backdown_unlogged_minutes": 30,
     # The grammar logs every transcript, the action and the timing here, relative to this folder.
     "log_dir": "logs",
 }
