@@ -363,7 +363,7 @@ Storage is a few gigabytes a season on the Mac mini, backed up over Starlink at 
 
 ## 11. Phased plan
 
-A stage-by-stage build plan for a prototype that can be tested at home before it goes aboard is in [prototype-plan.md](prototype-plan.md).
+A stage-by-stage build plan for a prototype that can be tested at home before it goes aboard is in [prototype-plan.md](prototype-plan.md). As of 2026-12-15 the prototype passes all eight of that plan's exit criteria at home: the intercom, the Watch, the assistant, the spotter, the fight tracker and the base station that restarts itself. What remains before the dock is in the plan's section 1.
 
 There is no pilot phase. The Eartec experience already answers whether open mics work at trolling speed and whether the crew can hear through wind on a wireless headset. Two questions remain that only the real audio path can answer, and they take an afternoon at the dock rather than a phase.
 

@@ -6,16 +6,18 @@ A prototype of Vela, the intercom and its voice assistant of the same name, from
 
 Eight exit criteria. When all eight pass at home, the prototype is ready for the dock.
 
-| # | Criterion | How it is tested at home |
-|---|---|---|
-| 1 | Four iPhones in full duplex on Bluetooth headsets for 30 minutes with screens locked and phones in pockets | Four people in four rooms, or two people plus two phones playing speech |
-| 2 | Mouth-to-ear latency measured, under 250 ms on Bluetooth and under 150 ms wired | Clap test recorded on a laptop, measured in an audio editor |
-| 3 | Mute from the lock screen and the Watch, with in-ear confirmation and the "you're muted" reminder. The headset button was dropped in Stage 1: it cannot be used on iPhone | Each headset model the crew will use |
-| 4 | Open, VOX, and PTT modes hold up against recorded engine and wind noise at realistic level | Boat noise recording played from a speaker beside the talkers |
-| 5 | Hold-to-ask on the Watch: "mute me", "put me on crew", "log a raised sail", "what's the count", "scratch that", each answered in under two seconds, with no internet | On the intercom VLAN, which the firewall rule keeps off the internet |
-| 6 | Crew-channel calls logged automatically from a read script with at least nine of ten caught and the setup-talk false positives rejected | Two people reading a scripted fishing day over the intercom |
-| 7 | Replayed tracks produce the right state sequence (trolling, circling, chasing, backing, resuming) and one "was that a fish?" prompt for an unlogged back-down | Simulated tracks replayed through Signal K |
-| 8 | Everything restarts by itself after the Mac loses power | Pull the plug, wait, check |
+| # | Criterion | How it is tested at home | Passed at home |
+|---|---|---|---|
+| 1 | Four iPhones in full duplex on Bluetooth headsets for 30 minutes with screens locked and phones in pockets | Four people in four rooms, or two people plus two phones playing speech | Stage 1, four phones for 30 minutes ([log](docs/stage-1-log.md)) |
+| 2 | Mouth-to-ear latency measured, under 250 ms on Bluetooth and under 150 ms wired | Clap test recorded on a laptop, measured in an audio editor | Stage 2, measured with each headset ([log](docs/stage-2-log.md)) |
+| 3 | Mute from the lock screen and the Watch, with in-ear confirmation and the "you're muted" reminder. The headset button was dropped in Stage 1: it cannot be used on iPhone | Each headset model the crew will use | Stage 1 for the lock screen, Stage 3 for the Watch ([log](docs/stage-3-log.md)) |
+| 4 | Open, VOX, and PTT modes hold up against recorded engine and wind noise at realistic level | Boat noise recording played from a speaker beside the talkers | Stage 2 ([log](docs/stage-2-log.md)) |
+| 5 | Hold-to-ask on the Watch: "mute me", "put me on crew", "log a raised sail", "what's the count", "scratch that", each answered in under two seconds, with no internet | On the intercom VLAN, which the firewall rule keeps off the internet | Stage 4, and again in the Stage 7 day ([log](docs/stage-4-log.md)) |
+| 6 | Crew-channel calls logged automatically from a read script with at least nine of ten caught and the setup-talk false positives rejected | Two people reading a scripted fishing day over the intercom | Stage 5, and 11 of 11 in the Stage 7 day ([log](docs/stage-5-log.md)) |
+| 7 | Replayed tracks produce the right state sequence (trolling, circling, chasing, backing, resuming) and one "was that a fish?" prompt for an unlogged back-down | Simulated tracks replayed through Signal K | Stage 6, and again in the Stage 7 day ([log](docs/stage-6-log.md)) |
+| 8 | Everything restarts by itself after the Mac loses power | Pull the plug, wait, check | Stage 7, everything after the login; the plug itself waits for the dock Mac ([log](docs/stage-7-log.md)) |
+
+**Where it stands, 2026-12-15.** All eight criteria pass at home, built between 2026-11-14 and 2026-12-15, one stage log each in `docs/`. The last of them, Stage 7, ran the whole system as launch agents through a simulated power cut and a full simulated day. Three things could not be done on the test MacBook and wait for the dock Mac: the plug itself (this MacBook has FileVault on and no automatic login, so it would stop at the password screen; the [runbook](docs/runbook.md) says what the base station needs), the TestFlight upload (no distribution certificate yet; `ios/archive.sh` is ready), and a real network change with phones aboard. The optional car ride in Stage 7 was not taken.
 
 ## 2. Standing in for the boat
 
@@ -59,13 +61,20 @@ One repository, four parts, Python for everything on the Mac and Swift for every
 
 ```
 fishing/
-  server/      LiveKit config, launch scripts, the vela control service (Python, FastAPI),
-               and settings.toml, the one file that holds every changeable name
-  ios/         Vela iPhone app and Watch app. The Xcode project is generated from project.yml by XcodeGen
-  assistant/   LiveKit Agents worker: speech-to-text, grammar, local model, tools, fish log, spotter, tracker
-  sim/         Track generator, Signal K feeder, noise clips, scripted test days
-  docs/        The proposal, this plan, test logs
+  server/      The vela control service (Python, FastAPI) with the dashboard, fishing log and test
+               pages; settings.toml, the one file that holds every changeable name; start.sh for a
+               terminal; launchd/ to run everything as launch agents; signalk/ for Signal K
+  ios/         Vela iPhone app, Watch app, lock-screen activity and complication. The Xcode project is
+               generated from project.yml by XcodeGen; archive.sh builds the TestFlight archive
+  assistant/   The assistant: speech-to-text, grammar, local model, tools, fish log, spotter, tracker;
+               its data (fish log, clips, tracks) under data/
+  sim/         Track scenarios, the Signal K feeder, the scripted day (day.py) and the power cut (powercut.sh)
+  docs/        Stage logs, the test bench guide, the runbook
+  stage0/      Notes and the example app from Stage 0
+  stage2/      The synthesized boat noise and the script that makes it
 ```
+
+The proposal, this plan and the headset comparison are at the top level.
 
 Python on the Mac for the control service, assistant, and simulator keeps one language and one process model for everything that is not an app. The proposal mentioned Go or Node for the control service; for the prototype, Python is the right call.
 
@@ -81,7 +90,7 @@ The Wi-Fi name is the boat's name too, but it is set on the gateway, not here; t
 
 ## 6. Stages
 
-Each stage ends with a test that can be run at home and a short log entry in `docs/`. Roughly one weekend per stage, eight weekends total.
+Each stage ends with a test that can be run at home and a short log entry in `docs/`. Roughly one weekend per stage, eight weekends total; in the event, five weeks.
 
 ### Stage 0: First call with no code written
 
@@ -150,7 +159,7 @@ Optionally, a car ride: the MacBook and two phones on one phone's personal hotsp
 
 ## 8. From home to the dock, and the first real day
 
-When the eight criteria pass, the dock trip is: mount the AP, plug in the Mac mini, run the latency and coverage check from the proposal's day-one check, plug in or point Signal K at the gateway, and run the same scripted fishing day with the engines idling.
+When the eight criteria pass, the dock trip is: mount the AP, plug in the Mac mini, run the latency and coverage check from the proposal's day-one check, plug in or point Signal K at the gateway, and run the same scripted fishing day with the engines idling. The [runbook](docs/runbook.md) is the two pages the dock trip follows: page one sets the Mac up as the base station, page two is what to do when something is wrong.
 
 The first real fishing day runs the Eartec and the prototype side by side, and it is also the data trip the home tests had to do without. Collect, with no extra effort beyond switching things on:
 

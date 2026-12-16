@@ -4,11 +4,11 @@ For one person testing several phones. Built 2026-11-15.
 
 Alone, you can hold one phone. The test bench stands in for the people at the others: each phone reports what it is sending and hearing, the Mac supplies voices to hear, and one page shows the result and records it.
 
-The page is at `http://<the Mac's name>.local:7890/test`. `server/start.sh` prints the address.
+The page is at `http://<the Mac's name>.local:7890/test`. `server/start.sh` prints the address, and so does `server/launchd/status.sh` when Vela runs as launch agents (Stage 7).
 
 ## A solo session
 
-1. Start the servers with `server/start.sh` and open the test page. Locked phones that were on the boat rejoin by themselves after a restart (fixed and tried 2026-11-18, with gaps of seven seconds and of three minutes). After half an hour without the boat a phone stops waiting and rejoins when Vela is next opened.
+1. Start the servers with `server/start.sh`, or skip this when they run as launch agents, and open the test page. Locked phones that were on the boat rejoin by themselves after a restart (fixed and tried 2026-11-18, with gaps of seven seconds and of three minutes). After half an hour without the boat a phone stops waiting and rejoins when Vela is next opened.
 2. On each phone, open Vela, go to Settings and turn on **Test mode**. The phone appears on the page within a few seconds. The app's header shows "test mode".
 3. Press **Start test voices**. A voice joins each channel and says the time every six seconds.
 4. Turn each spare phone's volume to zero, lock it, and put it in a pocket, a bag or another room. What a phone hears is measured inside the app, so zero volume hides nothing and nothing feeds back.
@@ -70,7 +70,7 @@ A recorded run during each minute keeps the microphone audio, to hear whether wo
 
 - **Reports.** A phone in test mode posts to `/api/report` every two seconds. It sends LiveKit's own receive statistics for each track it is subscribed to, which only ever grow; the server works out the change between reports. The reply carries any commands waiting for that phone.
 - **Test voices.** Ordinary participants run by the control service, named `vela-voice-<channel>`. They speak with the Mac's `say` command. Phones show them as "Test voice 1" and so on. Each voice checks every round that the control service's listener is hearing it, and starts again if it has not been heard for 90 seconds, or if the clock has jumped.
-- **The Mac stays awake.** `server/start.sh` keeps the Mac from going to sleep by itself for as long as it runs. Closing the lid still puts it to sleep.
+- **The Mac stays awake.** The audio server's wrapper (`server/launchd/livekit.sh`, run by `server/start.sh` and by the launch agent alike) keeps the Mac from going to sleep by itself for as long as it runs. Closing the lid still puts it to sleep.
 - **Timing the network.** During a run the control service pings each phone five times a second, at the address its reports come from. The address is not kept. With silence suppression on, the pings themselves keep a locked phone's radio a little more awake than it would be.
 - **Events.** Test voices starting, stopping and restarting are written to `server/logs/testbench.log`.
 - **Recording.** The control service already sits in every channel as a hidden listener, to know who is talking. During a recorded run it also writes what it receives.

@@ -19,7 +19,7 @@ Everything changeable is in `server/settings.toml`; nothing refers to an address
 **Every day: nothing.** Switch the boat on. Within a minute of the Mac logging in, the dashboard answers at
 `http://<the Mac's name>.local:7890` from any phone or tablet on the boat's Wi-Fi (the name is in System Settings > General > Sharing, or in what `install.sh` printed). Phones open Vela and are aboard; a phone that was aboard yesterday rejoins on its own.
 
-**What good looks like.** On the dashboard: the pulse is green and says *Listening*; the boat line says *Trolling* with a speed and heading once Signal K has a feed, or *No track today* until it has; everyone aboard is listed under their channel; *Spotter on crew: Listening for calls*. In a terminal, `server/launchd/status.sh` shows four parts running and three ports answering.
+**What good looks like.** On the dashboard: the pulse is green and says *Listening*; the boat line says *Trolling* with a speed and heading once Signal K has a feed, or *No track yet today* until it has; everyone aboard is listed under their channel; *Spotter on crew: Listening for calls*. In a terminal, `server/launchd/status.sh` shows four parts running and three ports answering.
 
 **The position feed.** Signal K listens for NMEA 0183 over UDP on port 10110, which is what a Wi-Fi gateway on the boat's bus sends. A USB gateway is added in Signal K's own pages at `http://<the Mac's name>.local:3000` as another provider. To prove the chain without the boat, `server/.venv/bin/python sim/feed.py trolling` replays a trolling track into it and the dashboard's boat line comes alive.
 
@@ -34,7 +34,7 @@ Try these in order. Each one is a line in a terminal on the Mac, from the `fishi
 | The Mac changed networks, or the Wi-Fi came up late | Nothing. The audio server restarts itself within ten seconds of the change (`server/logs/livekit.log` says *The Mac's address changed*). Phones must be on the same Wi-Fi as the Mac. |
 | The dashboard does not load | Is the phone on the boat's Wi-Fi? Is the Mac awake and logged in? Then `launchctl kickstart -k gui/$(id -u)/com.tower3.vela.control`. |
 | Hold-to-ask gets no answer, or the crew's calls are not logged | `tail -20 assistant/logs/assistant.log`. The assistant takes up to half a minute after a start to load its models. `launchctl kickstart -k gui/$(id -u)/com.tower3.vela.assistant` restarts it; the log and the track are kept. |
-| The dashboard says *No track today* with the boat moving | Signal K: `http://<the Mac's name>.local:3000`, Data Browser, is anything arriving? If not, the gateway is not sending to the Mac's port 10110, or the Mac is on another network than the gateway. `server/logs/signalk.log` for the rest. |
+| The dashboard says *No track yet today* with the boat moving | Signal K: `http://<the Mac's name>.local:3000`, Data Browser, is anything arriving? If not, the gateway is not sending to the Mac's port 10110, or the Mac is on another network than the gateway. `server/logs/signalk.log` for the rest. |
 | A wrong entry in the log | The *Fishing log* page: tap the row, correct it or mark it deleted. Nothing is ever lost; a marked row stays, greyed. |
 | Start everything again | `server/launchd/install.sh` again. It stops all four parts and starts them fresh. |
 | Run Vela in a terminal instead, to watch it | `server/launchd/uninstall.sh`, then `server/start.sh` in one terminal and `assistant/start.sh` in another. Ctrl-C stops them. `install.sh` puts the agents back. |
