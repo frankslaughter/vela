@@ -21,6 +21,8 @@ Everything changeable is in `server/settings.toml`; nothing refers to an address
 
 **What good looks like.** On the dashboard: the pulse is green and says *Listening*; the boat line says *Trolling* with a speed and heading once Signal K has a feed, or *No track yet today* until it has; everyone aboard is listed under their channel; *Spotter on crew: Listening for calls*. In a terminal, `server/launchd/status.sh` shows four parts running and three ports answering.
 
+**Recording a session.** Off unless someone presses *Record* on the dashboard, and off again after a restart. While it is on, every phone shows a red *Recording* banner, says "Recording is on" in the ear, and marks its lock-screen card; a phone that has not shown the notice is not recorded, and the dashboard names it. Muting keeps a person out, and what is said to Vela with Ask is left out. *Stop and transcribe* ends it, and the Mac writes the transcript with the assistant's speech model; nothing leaves the Mac. Read, or delete for good, under *Transcripts*, which opens only in a browser on the Mac itself. The audio is kept too, about 115 MB an hour for each person, in `server/sessions/`. A recording with nobody in it for 30 minutes stops by itself.
+
 **The position feed.** Signal K listens for NMEA 0183 over UDP on port 10110, which is what a Wi-Fi gateway on the boat's bus sends. A USB gateway is added in Signal K's own pages at `http://<the Mac's name>.local:3000` as another provider. To prove the chain without the boat, `server/.venv/bin/python sim/feed.py trolling` replays a trolling track into it and the dashboard's boat line comes alive.
 
 ## Page 2: Resetting

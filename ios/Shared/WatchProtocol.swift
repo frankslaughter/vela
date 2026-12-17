@@ -20,6 +20,8 @@ struct WatchState: Codable, Equatable {
     /// The mute the person chose, in Open and VOX.
     var isMuted: Bool
     var isForceMuted: Bool
+    /// The session is being recorded. Optional, so that a Watch and a phone on different versions still understand each other.
+    var isRecording: Bool?
     var isHeadsetMuted: Bool
     var isMicUnavailable: Bool
     /// Hold-to-ask: the crew cannot hear you, and Vela is listening.

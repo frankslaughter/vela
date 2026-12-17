@@ -95,6 +95,11 @@ private struct ControlPage: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            if state.isRecording == true {
+                Label("Recording", systemImage: "record.circle.fill")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.red)
+            }
             BigButton(state: state)
             AskButton(state: state)
         }

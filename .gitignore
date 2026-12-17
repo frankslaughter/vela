@@ -38,3 +38,7 @@ server/signalk/config/*
 
 # Stage 7: the TestFlight archive and export (ios/archive.sh)
 ios/build/
+
+# Recorded sessions and their transcripts: private conversations
+server/sessions/
+server/sessions-*/

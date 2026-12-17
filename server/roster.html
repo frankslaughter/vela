@@ -73,6 +73,10 @@
   }
   .empty { color: var(--dim); padding: 14px 16px; }
   #spotter { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; color: var(--dim); font-size: 16px; min-height: 44px; }
+  #recording { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 16px; color: var(--dim); font-size: 16px; min-height: 44px; }
+  #recording.is-on { background: var(--card); border: 2px solid var(--muted); border-radius: 14px; padding: 10px 14px; }
+  #recording .rec { color: var(--muted); font-weight: 700; }
+  #recording .note { flex-basis: 100%; font-size: 15px; }
   #spotter .on { color: var(--live); font-weight: 600; }
   #spotter .off { color: var(--muted); font-weight: 600; }
   /* The helm dashboard: what the boat is doing, the day's tally, and the track with the fish on it. */
@@ -108,6 +112,8 @@
   <div id="problem"></div>
   <!-- The spotter: the assistant logging the crew's calls from the crew channel. One switch for the helm. -->
   <div id="spotter"></div>
+  <!-- Recording a session: off unless turned on here. Every phone shows that it is on. -->
+  <div id="recording"></div>
   <div id="boatline"></div>
   <div id="channels"></div>
   <section><h2>Today <a class="nav" href="/log">Fishing log</a></h2><div id="tally"></div></section>
@@ -254,6 +260,36 @@ async function spotter() {
     spotter();
   };
   root.append(act);
+}
+
+async function recording(answer) {
+  const root = document.getElementById("recording");
+  let d = answer;
+  if (!d) try { d = await (await fetch("/api/recording", { cache: "no-store" })).json(); } catch (e) { return; }
+  root.replaceChildren();
+  root.className = d.on ? "is-on" : "";
+  root.append(el("span", d.on ? "rec" : null, d.on ? "● Recording · " + since(d.started) : "Recording: off"));
+  const act = el("button", "act", d.on ? "Stop and transcribe" : "Record");
+  act.title = d.on ? "Stop, and write the transcript on the Mac" : "Record and transcribe on the Mac. Every phone says so";
+  act.onclick = async () => {
+    act.disabled = true;
+    try {
+      const r = await fetch("/api/recording", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: !d.on }) });
+      const body = await r.json();
+      if (r.ok) return recording(body);
+      alert(body.detail);
+    } catch (e) {}
+    recording();
+  };
+  root.append(act);
+  if (d.transcripts_here) { const a = el("a", "nav", "Transcripts"); a.href = "/sessions"; root.append(a); }
+  if (d.on) {
+    const yes = d.people.filter((p) => p.recorded).map((p) => p.name), no = d.people.filter((p) => !p.recorded).map((p) => p.name);
+    root.append(el("span", "note", yes.length ? "Recording " + yes.join(", ") : "Nobody is being recorded yet"));
+    if (no.length) root.append(el("span", "note", "Not recorded: " + no.join(", ") + ". That phone has not shown the notice. Update Vela on it."));
+  } else if (d.stopped_because) {
+    root.append(el("span", "note", "The last recording stopped by itself. " + d.stopped_because + "."));
+  }
 }
 
 // MARK: - The dashboard: tally, boat state and the track with the fish pinned on it
@@ -412,11 +448,13 @@ function drawMap() {
 refresh();
 listen();
 spotter();
+recording();
 today();
 track();
 setInterval(refresh, 1000);
 setInterval(listen, 250);
 setInterval(spotter, 3000);
+setInterval(() => recording(), 2000);
 setInterval(today, 5000);
 setInterval(track, 3000);
 </script>

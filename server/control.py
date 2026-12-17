@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from livekit import api, rtc
 from pydantic import BaseModel, Field
 
+from recorder import METADATA_KEY, Recorder
 from testbench import VOICE_PREFIX, TestBench
 
 HERE = Path(__file__).resolve().parent
@@ -89,6 +90,9 @@ def load_settings() -> dict:
         "spotter_channels": [c for c in s.get("assistant", {}).get("spotter_channels", ["crew"]) if c in channels],
         # The 1 Hz track the assistant writes, one file a day, for the dashboard's map.
         "track_dir": str(HERE.parent / "assistant" / s.get("assistant", {}).get("track_dir", "data/track")),
+        # Recorded sessions and their transcripts. Kept out of git: they are private conversations.
+        "sessions_dir": str(HERE / s.get("recording", {}).get("folder", "sessions")),
+        "stt_model": s.get("assistant", {}).get("stt_model", "mlx-community/whisper-large-v3-turbo"),
     }
 
 
@@ -139,6 +143,7 @@ class Advertiser:
 
 advertiser = Advertiser()
 bench = TestBench(SETTINGS, HERE / "logs")
+recorder = Recorder(Path(SETTINGS["sessions_dir"]), SETTINGS["stt_model"])
 
 
 class ActivityMonitor:
@@ -186,19 +191,19 @@ class ActivityMonitor:
             room = rtc.Room()
             gone = asyncio.Event()
             room.on("disconnected", lambda *_: gone.set())
-            # The test bench records from these when a recording is on.
-            room.on(
-                "track_subscribed",
-                lambda track, _publication, participant: bench.track_added(
-                    channel, participant.identity, participant.name or participant.identity, track
-                )
-                if track.kind == rtc.TrackKind.KIND_AUDIO
-                else None,
-            )
-            room.on(
-                "track_unsubscribed",
-                lambda _track, _publication, participant: bench.track_removed(channel, participant.identity),
-            )
+
+            # The test bench and the session recorder take the audio from these when they are on.
+            def track_added(track, publication, participant) -> None:
+                if track.kind == rtc.TrackKind.KIND_AUDIO:
+                    bench.track_added(channel, participant.identity, participant.name or participant.identity, track)
+                    recorder.track_added(channel, participant, publication.sid, track)
+
+            def track_removed(_track, publication, participant) -> None:
+                bench.track_removed(channel, participant.identity)
+                recorder.track_removed(publication.sid)
+
+            room.on("track_subscribed", track_added)
+            room.on("track_unsubscribed", track_removed)
             room.on(
                 "active_speakers_changed",
                 lambda speakers: self._set_speakers(channel, {p.identity for p in speakers}),
@@ -228,6 +233,7 @@ class ActivityMonitor:
             self._set_speakers(channel, set())
             for key in [k for k in bench.tracks if k[0] == channel]:
                 bench.track_removed(*key)
+            recorder.channel_gone(channel)
             await asyncio.sleep(2)
 
 
@@ -257,11 +263,19 @@ async def lifespan(app: FastAPI):
         SETTINGS["api_secret"],
     )
     monitor.start()
+    recorder.start()
+    keeper = asyncio.create_task(keep_recording_notice(app.state.livekit))
     app.state.fishlog = FishLog(Path(SETTINGS["log_db"]))
     try:
         yield
     finally:
         advertiser.stop()
+        keeper.cancel()
+        await recorder.shutdown()
+        try:
+            await asyncio.wait_for(tell_rooms(app.state.livekit), 2)  # take the notice off the phones
+        except Exception:
+            pass
         await bench.shutdown()
         await monitor.stop()
         await app.state.livekit.aclose()
@@ -628,6 +642,142 @@ async def log_clip_delete(event_id: int, request: Request) -> dict:
     return {"ok": True}
 
 
+# MARK: - The rooms' metadata, where the spotter switch and the recording notice both live
+
+metadata_lock = asyncio.Lock()
+
+
+async def change_room_metadata(lk: api.LiveKitAPI, channel: str, changes: dict) -> None:
+    """Changes some keys and leaves the rest. Does nothing if they are already so, or there is no such room."""
+    async with metadata_lock:
+        rooms = (await lk.room.list_rooms(api.ListRoomsRequest(names=[channel]))).rooms
+        if not rooms:
+            return
+        try:
+            old = json.loads(rooms[0].metadata or "{}")
+        except json.JSONDecodeError:
+            old = {}
+        if any(k not in old or old[k] != v for k, v in changes.items()):
+            await lk.room.update_room_metadata(
+                api.UpdateRoomMetadataRequest(room=channel, metadata=json.dumps({**old, **changes})))
+
+
+# MARK: - Recording a session. See recorder.py.
+
+
+async def tell_rooms(lk: api.LiveKitAPI) -> None:
+    """Every phone learns from its room whether it is being recorded."""
+    for c in SETTINGS["channels"]:
+        await change_room_metadata(lk, c, {METADATA_KEY: recorder.active_id or False})
+
+
+async def keep_recording_notice(lk: api.LiveKitAPI) -> None:
+    """Puts the notice right again after the audio server restarts, which loses it."""
+    while True:
+        try:
+            await recorder.check()
+            await tell_rooms(lk)
+        except Exception:
+            pass  # the audio server is down or restarting
+        await asyncio.sleep(2)
+
+
+def from_this_mac(request: Request) -> bool:
+    """Whether the browser is on the Mac itself: a connection to oneself has the same address at both ends."""
+    client = request.client.host if request.client else ""
+    server = (request.scope.get("server") or ("",))[0]
+    return client in ("127.0.0.1", "::1") or (client != "" and client == server)
+
+
+def only_this_mac(request: Request) -> None:
+    if not from_this_mac(request):
+        raise HTTPException(403, "Transcripts can only be opened on the Mac itself.")
+
+
+def session_or_404(sid: str) -> Path:
+    path = recorder.path(sid)
+    if path is None:
+        raise HTTPException(404, "no such session")
+    return path
+
+
+@app.get("/api/recording")
+async def recording_get(request: Request) -> dict:
+    people = {}
+    for channel, person, _ in recorder.tracks.values():
+        if not person.identity.startswith(VOICE_PREFIX) and person.identity != SETTINGS["assistant_name"]:
+            people[person.identity] = {"name": person.name or person.identity, "recorded": recorder.shows_notice(person)}
+    return {
+        "on": recorder.session is not None,
+        "started": recorder.session["started"] if recorder.session else None,
+        "stopped_because": recorder.stopped_because,
+        "people": sorted(people.values(), key=lambda p: p["name"].lower()),
+        "transcripts_here": from_this_mac(request),
+    }
+
+
+class RecordingSwitch(BaseModel):
+    on: bool
+
+
+@app.post("/api/recording")
+async def recording_set(body: RecordingSwitch, request: Request) -> dict:
+    if body.on:
+        try:
+            recorder.begin()
+        except (RuntimeError, OSError) as e:
+            raise HTTPException(507, str(e))
+    else:
+        await recorder.stop()
+    try:
+        await tell_rooms(request.app.state.livekit)
+    except Exception:
+        pass  # keep_recording_notice tries again; no phone is recorded until it has been told
+    return await recording_get(request)
+
+
+@app.get("/sessions")
+async def sessions_page() -> FileResponse:
+    return FileResponse(HERE / "sessions.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/sessions")
+async def sessions_list(request: Request) -> dict:
+    only_this_mac(request)
+    return {"boat": SETTINGS["boat_name"], "folder": str(recorder.folder), "sessions": recorder.sessions()}
+
+
+@app.get("/api/sessions/{sid}/transcript", response_class=PlainTextResponse)
+async def session_transcript(sid: str, request: Request) -> str:
+    only_this_mac(request)
+    path = session_or_404(sid) / "transcript.md"
+    if not path.exists():
+        raise HTTPException(404, "no transcript yet")
+    return path.read_text()
+
+
+@app.post("/api/sessions/{sid}/transcribe")
+async def session_transcribe(sid: str, request: Request) -> dict:
+    only_this_mac(request)
+    session_or_404(sid)
+    state = next(s["state"] for s in recorder.sessions() if s["id"] == sid)
+    if state not in ("done", "failed"):
+        raise HTTPException(409, "It is already on its way")
+    recorder.retry(sid)
+    return {"ok": True}
+
+
+@app.delete("/api/sessions/{sid}")
+async def session_delete(sid: str, request: Request) -> dict:
+    """Removes the audio and the transcript for good."""
+    only_this_mac(request)
+    session_or_404(sid)
+    if sid == recorder.active_id:
+        raise HTTPException(409, "Stop the recording first")
+    recorder.delete(sid)
+    return {"ok": True}
+
+
 # MARK: - The spotter switch
 
 SPOTTER_KEY = "spotter"
@@ -672,7 +822,7 @@ async def spotter_set(body: SpotterSwitch, request: Request) -> dict:
     for c, st in state.items():
         if not st["present"]:
             continue
-        await lk.room.update_room_metadata(api.UpdateRoomMetadataRequest(room=c, metadata=json.dumps({SPOTTER_KEY: body.on})))
+        await change_room_metadata(lk, c, {SPOTTER_KEY: body.on})
     return {"channels": await spotter_state(lk)}
 
 

@@ -18,6 +18,9 @@ api_secret = "secret"
 # One port shared by every phone loses audio on a Mac. Only for comparing:
 #   rtc_udp_port = 7882
 
+[recording]
+folder = "sessions"               # recorded sessions and transcripts, beside this file; turned on from the dashboard
+
 [assistant]
 # The assistant's models, from the Hugging Face hub, kept in ~/.cache/huggingface. Downloaded
 # once; after that the assistant needs no internet. Restart the assistant after editing.

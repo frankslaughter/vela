@@ -90,6 +90,13 @@ final class Intercom: NSObject, ObservableObject {
     /// The captain muted this phone from the roster. The boat tells the phone through an attribute
     /// on its own seat, and the phone refuses to unmute until the attribute is cleared.
     @Published private(set) var isForceMuted = false
+    /// The base station is recording this session, to transcribe it. The room's metadata says so. The base
+    /// station records this phone only once the phone has answered that it is showing it.
+    @Published private(set) var isRecording = false
+    private var recordingID: String?
+    private var recordingLostTask: Task<Void, Never>?
+    /// The seat attribute that carries the answer. Permanent: the contract with the base station.
+    private static let recordingShownAttribute = "recording_shown"
     /// Hold-to-ask is held on the Watch: the gate is closed to the crew while Vela listens.
     /// There is no assistant yet, so for now the crew hears nothing and that is all.
     @Published private(set) var isAsking = false
@@ -383,6 +390,7 @@ final class Intercom: NSObject, ObservableObject {
         isMicUnavailable = false
         isHeadsetMuted = false
         isForceMuted = false
+        clearRecording()
         isAsking = false
         isAskGateOpen = false
         askGateTask?.cancel()
@@ -649,6 +657,66 @@ final class Intercom: NSObject, ObservableObject {
         stateChanged()
     }
 
+    /// The boat says in the room's metadata whether it is recording: the session's id, or false.
+    /// `answerAgain` after a fresh seat on the boat, which has forgotten the last answer.
+    private func syncRecording(answerAgain: Bool = false) {
+        guard phase.isAboard, room.connectionState == .connected else { return }
+        let said = (room.metadata?.data(using: .utf8))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["recording"]
+        if let id = said as? String, !id.isEmpty {
+            recordingLostTask?.cancel()
+            recordingLostTask = nil
+            let isNews = id != recordingID
+            recordingID = id
+            isRecording = true
+            if isNews {
+                log.info("The boat is recording: session \(id)")
+                tones.say("Recording is on", after: .forced)
+                stateChanged()
+            }
+            if isNews || answerAgain { tellBoat(showingRecording: id) }
+        } else if recordingID != nil {
+            if said != nil {
+                recordingEnded()
+            } else if recordingLostTask == nil {
+                // The audio server restarted and lost the notice. If it is still recording, the control
+                // service says so again within seconds; until then the notice stays up.
+                recordingLostTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled else { return }
+                    self?.recordingEnded()
+                }
+            }
+        }
+    }
+
+    private func recordingEnded() {
+        clearRecording()
+        log.info("The boat stopped recording")
+        tones.say("Recording is off", after: .low)
+        tellBoat(showingRecording: "")
+        stateChanged()
+    }
+
+    private func clearRecording() {
+        recordingLostTask?.cancel()
+        recordingLostTask = nil
+        recordingID = nil
+        isRecording = false
+    }
+
+    private func tellBoat(showingRecording id: String) {
+        guard room.connectionState == .connected else { return }
+        let room = room, log = log
+        Task {
+            do {
+                try await room.localParticipant.set(attributes: [Self.recordingShownAttribute: id])
+            } catch {
+                log.error("The boat was not told the recording notice is up: \(String(describing: error))")
+            }
+        }
+    }
+
     private func updateTalking() {
         let talking = (isTalkHeld || isTalkLatched) && !isForceMuted
         guard talking != isTalking else { return }
@@ -760,6 +828,7 @@ final class Intercom: NSObject, ObservableObject {
                 tones.play(.joined)
                 stateChanged()
                 syncForcedMute()
+                syncRecording(answerAgain: true)
             } catch {
                 guard generation == joinGeneration else { return }
                 log.error("Join failed: \(String(describing: error))")
@@ -1226,7 +1295,7 @@ final class Intercom: NSObject, ObservableObject {
         }
         let connected = phase == .connected
         activity.show(boat: boatName,
-                      state: .init(isMuted: isSilent, isConnected: connected, channel: channel, mode: mode.label))
+                      state: .init(isMuted: isSilent, isConnected: connected, channel: channel, mode: mode.label, isRecording: isRecording))
         watch.send(watchState)
         watch.updateComplication(ComplicationState(boat: boatName, isConnected: connected, isMuted: isSilent,
                                                    channel: channel, updatedAt: Date()))
@@ -1251,6 +1320,7 @@ final class Intercom: NSObject, ObservableObject {
             isSilent: isSilent,
             isMuted: isMuted,
             isForceMuted: isForceMuted,
+            isRecording: isRecording,
             isHeadsetMuted: isHeadsetMuted,
             isMicUnavailable: isMicUnavailable,
             isAsking: isAsking,
@@ -1302,6 +1372,7 @@ final class Intercom: NSObject, ObservableObject {
             phase = .connected
             lastGateReport = Date()
             if mode == .full { restoreMicrophone() } else { applyMicState() }
+            syncRecording(answerAgain: mode == .full)
             stateChanged()
         }
     }
@@ -1325,6 +1396,10 @@ extension Intercom: RoomDelegate {
 
     nonisolated func room(_: Room, participant _: LocalParticipant, didPublishTrack _: LocalTrackPublication) {
         Task { @MainActor in self.dropExtraMicrophones() }
+    }
+
+    nonisolated func room(_: Room, didUpdateMetadata _: String?) {
+        Task { @MainActor in self.syncRecording() }
     }
 
     nonisolated func room(_: Room, participantDidConnect _: RemoteParticipant) {

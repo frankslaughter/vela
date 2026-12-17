@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vela transcripts</title>
+<style>
+  :root { --bg: #f4f6f8; --card: #fff; --ink: #10202c; --dim: #5d6f7c; --line: #dbe2e8; --muted: #c0392b; --talk: #0b6bcb; --chip: #e9eef2; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0c141a; --card: #15212a; --ink: #e9f0f4; --dim: #8fa3b0; --line: #26363f; --muted: #ff6b5e; --talk: #5fb2ff; --chip: #223440; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 16px 40px; background: var(--bg); color: var(--ink); font: 18px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  h1 { font-size: 28px; margin: 0 auto 0 0; }
+  .nav { color: var(--talk); font-weight: 600; text-decoration: none; padding: 8px 0; }
+  .note { color: var(--dim); font-size: 15px; overflow-wrap: anywhere; }
+  .row { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin: 12px 0; }
+  .when { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .bad { color: var(--muted); }
+  .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .act { border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-size: 16px; font-weight: 600; background: var(--chip); color: var(--ink); cursor: pointer; min-height: 44px; }
+  .act.drop { color: var(--muted); }
+  .text { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Transcripts</h1><a class="nav" href="/">Dashboard</a></header>
+  <div id="note" class="note"></div>
+  <div id="list"></div>
+</main>
+<script>
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const STATE = { recording: "Recording now", waiting: "Waiting to be transcribed", transcribing: "Being transcribed", done: "", failed: "Not transcribed" };
+const time = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const size = (b) => b < 1e6 ? "under 1 MB" : b < 1e9 ? Math.round(b / 1e6) + " MB" : (b / 1e9).toFixed(1) + " GB";
+const open = new Map();  // id -> the transcript being read
+let last = "";
+async function refresh(force) {
+  const note = document.getElementById("note"), list = document.getElementById("list");
+  let data;
+  try {
+    const r = await fetch("/api/sessions", { cache: "no-store" });
+    data = await r.json();
+    if (!r.ok) { note.textContent = data.detail; list.replaceChildren(); return; }
+  } catch (e) { note.textContent = "The control service is not answering."; return; }
+  if (!force && JSON.stringify(data) === last) return;
+  last = JSON.stringify(data);
+  note.textContent = data.sessions.length ? "Kept on this Mac in " + data.folder : "Nothing recorded yet. Recording is turned on from the dashboard.";
+  list.replaceChildren();
+  for (const s of data.sessions) {
+    const row = el("div", "row"), acts = el("div", "acts");
+    const day = new Date(s.started * 1000).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+    row.append(el("div", "when", day + ", " + time(s.started) + (s.ended ? " to " + time(s.ended) : "")));
+    row.append(el("div", "note", (s.people.join(", ") || "Nobody was recorded") + " · audio " + size(s.bytes)));
+    if (STATE[s.state]) row.append(el("div", s.state === "failed" ? "bad" : "note", STATE[s.state] + (s.problem ? ": " + s.problem : "")));
+    const button = (words, cls, action) => { const b = el("button", "act " + cls, words); b.onclick = async () => { b.disabled = true; await action(); refresh(true); }; acts.append(b); };
+    const url = "/api/sessions/" + s.id;
+    if (s.has_transcript) button(open.has(s.id) ? "Close" : "Read", "", async () => {
+      if (open.has(s.id)) open.delete(s.id); else open.set(s.id, await (await fetch(url + "/transcript", { cache: "no-store" })).text());
+    });
+    if (s.state === "failed") button("Try again", "", () => fetch(url + "/transcribe", { method: "POST" }));
+    if (s.state !== "recording") button("Delete", "drop", async () => {
+      if (confirm("Delete the audio and transcript of " + day + ", " + time(s.started) + "? This cannot be undone.")) { open.delete(s.id); await fetch(url, { method: "DELETE" }); }
+    });
+    row.append(acts);
+    if (open.has(s.id)) row.append(el("div", "text", open.get(s.id).replaceAll("**", "").replace(/^# /, "")));
+    list.append(row);
+  }
+}
+refresh();
+setInterval(() => refresh(), 3000);
+</script>
+</body>
+</html>

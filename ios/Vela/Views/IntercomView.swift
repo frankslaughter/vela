@@ -13,6 +13,7 @@ struct IntercomView: View {
     var body: some View {
         VStack(spacing: 14) {
             header
+            if intercom.isRecording { RecordingBanner() }
             TalkerStrip(talkers: intercom.talkers)
             if let notice = intercom.notice {
                 NoticeBanner(text: notice.text)
@@ -220,6 +221,26 @@ private struct TalkerStrip: View {
         }
         .frame(height: 52)
         .animation(.easeOut(duration: 0.1), value: talkers)
+    }
+}
+
+/// Up for as long as the base station records. It cannot be dismissed.
+private struct RecordingBanner: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "record.circle.fill").font(.title2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Recording").font(.title3.weight(.bold))
+                Text("What you say is being recorded and transcribed. Mute to stay out of it.")
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.white)
+        .padding(14)
+        .background(Theme.muted, in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
     }
 }
 

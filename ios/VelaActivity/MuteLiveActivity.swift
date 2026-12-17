@@ -16,7 +16,10 @@ struct MuteLiveActivity: Widget {
                     StateGlyph(state: trusted(context)).font(.title2)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(statusText(trusted(context))).font(.headline)
+                    VStack(spacing: 2) {
+                        Text(statusText(trusted(context))).font(.headline)
+                        if context.state.isRecording { RecordingLabel() }
+                    }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Text(context.state.channel).font(.subheadline).foregroundStyle(.secondary)
@@ -25,7 +28,10 @@ struct MuteLiveActivity: Widget {
                     MuteButton(state: trusted(context))
                 }
             } compactLeading: {
-                StateGlyph(state: trusted(context))
+                HStack(spacing: 4) {
+                    StateGlyph(state: trusted(context))
+                    if context.state.isRecording { Image(systemName: "record.circle.fill").foregroundStyle(.red) }
+                }
             } compactTrailing: {
                 Text(shortText(trusted(context))).font(.caption.weight(.semibold))
             } minimal: {
@@ -67,6 +73,14 @@ private struct StateGlyph: View {
     }
 }
 
+private struct RecordingLabel: View {
+    var body: some View {
+        Label("Recording", systemImage: "record.circle.fill")
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(.red)
+    }
+}
+
 private struct MuteButton: View {
     let state: MuteActivityAttributes.ContentState
 
@@ -95,6 +109,7 @@ private struct LockScreenView: View {
                 Text(statusText(state))
                     .font(.title2.weight(.bold))
                     .foregroundStyle(stateColor(state))
+                if state.isRecording { RecordingLabel() }
                 Text("\(state.channel) · \(state.mode)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.85))

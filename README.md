@@ -23,7 +23,7 @@ server/launchd/install.sh
 
 starts the audio server, the control service, Signal K and the assistant at every login and restarts whatever stops. `server/launchd/status.sh` shows them. The dashboard is at `http://<the Mac's name>.local:7890`. To watch it in a terminal instead, `server/launchd/uninstall.sh`, then `server/start.sh` and `assistant/start.sh`.
 
-Without the boat: `server/.venv/bin/python sim/feed.py sailfish` replays a sailfish fight into Signal K, `sim/day.py` runs the whole scripted day against a spare base station, and `sim/powercut.sh` kills everything at once to watch it come back.
+Without the boat: `server/.venv/bin/python sim/feed.py sailfish` replays a sailfish fight into Signal K, `sim/day.py` runs the whole scripted day against a spare base station, and `sim/powercut.sh` kills everything at once to watch it come back. `sim/recording_test.py` rehearses a recorded session and checks its transcript.
 
 ## Where things are
 

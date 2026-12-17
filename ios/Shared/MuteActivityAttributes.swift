@@ -9,6 +9,8 @@ struct MuteActivityAttributes: ActivityAttributes {
         var channel: String
         /// "Open", "VOX" or "PTT".
         var mode: String
+        /// The base station is recording what is said.
+        var isRecording = false
     }
 
     var boat: String
