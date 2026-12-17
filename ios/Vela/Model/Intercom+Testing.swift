@@ -77,7 +77,38 @@ extension Intercom {
         }
         testPathCounts = counts
         let changes = statistics.transportStats?.selectedCandidatePairChanges.map(String.init) ?? "unknown"
-        log.info("Sending paths over 10 s, \(statistics.iceCandidatePair.count) known, changes of path so far \(changes). \(parts.isEmpty ? "None in use" : parts.joined(separator: "; "))")
+        log.info("Sending paths over 10 s, microphone tracks \(room.localParticipant.audioTracks.count), \(statistics.iceCandidatePair.count) known, changes of path so far \(changes). \(parts.isEmpty ? "None in use" : parts.joined(separator: "; "))")
+    }
+
+    /// Running totals for one track this phone is listening to.
+    struct HeardCounts {
+        var packets = 0.0, lost = 0.0, samples = 0.0, patched = 0.0, waited = 0.0, played = 0.0
+    }
+
+    /// Every ten seconds, one log line per track being heard: how long the sound waits in this phone's
+    /// player, what was lost, and how many tracks that person has. It is kept outside timed runs too,
+    /// so a bad spell in ordinary use can be looked up afterwards.
+    private func logHearing() {
+        guard phase == .connected, Date().timeIntervalSince(testHeardLoggedAt) >= 10 else { return }
+        testHeardLoggedAt = Date()
+        var counts: [String: HeardCounts] = [:]
+        for person in room.remoteParticipants.values {
+            let tracks = person.audioTracks
+            for (index, publication) in tracks.enumerated() {
+                guard let stats = publication.track?.statistics?.inboundRtpStream.first else { continue }
+                let now = HeardCounts(packets: Double(stats.packetsReceived ?? 0), lost: Double(stats.packetsLost ?? 0),
+                                      samples: Double(stats.totalSamplesReceived ?? 0), patched: Double(stats.concealedSamples ?? 0),
+                                      waited: stats.jitterBufferDelay ?? 0, played: Double(stats.jitterBufferEmittedCount ?? 0))
+                let id = publication.sid.stringValue
+                counts[id] = now
+                guard let before = testHeardCounts[id], now.packets >= before.packets else { continue }
+                let played = now.played - before.played, samples = now.samples - before.samples
+                let wait = played > 0 ? "\(Int((now.waited - before.waited) / played * 1000)) ms" : "unknown"
+                let patched = samples > 0 ? "\(Int((now.patched - before.patched) / samples * 100))%" : "unknown"
+                log.info("Hearing \(person.name ?? "someone") over 10 s, track \(index + 1) of \(tracks.count): wait in the player \(wait), packets \(Int(now.packets - before.packets)), lost \(Int(now.lost - before.lost)), patched \(patched). Link quality \(qualityName)")
+            }
+        }
+        testHeardCounts = counts
     }
 
     private func testReport() -> [String: Any] {
@@ -125,7 +156,9 @@ extension Intercom {
             if let lost = statistics?.remoteInboundRtpStream.first?.packetsLost { sent["lost"] = lost }
             report["sent"] = sent
         }
+        report["mic_tracks"] = room.localParticipant.audioTracks.count
         logSendingPaths(statistics)
+        logHearing()
 
         // What has arrived from each person this phone is listening to. The counts only ever grow;
         // the test bench works out the change between reports.

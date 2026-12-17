@@ -157,6 +157,10 @@ final class Intercom: NSObject, ObservableObject {
     private var mutedTalk = MutedSpeechTally()
     /// When the microphone last delivered audio. It does so five times a second while live.
     private var lastGateReport = Date()
+    /// Runs while the SDK puts the microphone back after a full reconnect. Nothing else may touch the track then.
+    private var micRestoreTask: Task<Void, Never>?
+    /// The microphone tracks there were when the link dropped.
+    private var micTracksAtDrop: [LocalTrackPublication] = []
     private var micWatchTask: Task<Void, Never>?
     private var lastMicRecovery = Date.distantPast
     /// Seconds between attempts to get a stopped microphone back. Doubles after each, up to a minute.
@@ -182,6 +186,9 @@ final class Intercom: NSObject, ObservableObject {
     /// For the path line in the log: what each network path had sent and dropped at the last line, and when that was.
     var testPathCounts: [String: (sent: UInt64, dropped: UInt64)] = [:]
     var testPathLoggedAt = Date.distantPast
+    /// What had been heard on each track when the last line about it was logged.
+    var testHeardCounts: [String: HeardCounts] = [:]
+    var testHeardLoggedAt = Date.distantPast
     /// Microphone level over the last half minute, for the log.
     private var levelFloorDB: Float = 0
     private var levelPeakDB: Float = -120
@@ -705,6 +712,7 @@ final class Intercom: NSObject, ObservableObject {
                                                           channel: requested ?? Preferences.channel)
                 guard generation == joinGeneration else { return }
 
+                stopRestoringMicrophone()
                 if room.connectionState != .disconnected { await room.disconnect() }
                 if restartingAudio {
                     try? AudioManager.shared.stopLocalRecording() // it may have been kept alive for a lost boat
@@ -926,8 +934,60 @@ final class Intercom: NSObject, ObservableObject {
     /// Pushes the wanted mute state to the published track. Always applies the latest
     /// value, so quick presses settle on the right answer.
     private func applyMicState() {
-        guard room.connectionState == .connected, !isMicUnavailable else { return }
+        // While the track is being put back, only the gate mutes. This runs again once it is back.
+        guard room.connectionState == .connected, !isMicUnavailable, micRestoreTask == nil else { return }
         Task { try? await room.localParticipant.setMicrophone(enabled: !self.isMuted || self.isAsking, publishOptions: self.micPublishOptions) }
+    }
+
+    /// Waits for the SDK to finish publishing the microphone again after a full reconnect, then
+    /// applies the wanted mute state.
+    ///
+    /// The SDK (2.19.0) takes the old track down and publishes it again in a task of its own, after
+    /// it has said the link is back. Asking for the microphone while there is no track makes a second
+    /// one, and the SDK then brings every one of them back after the next long dropout. On 2026-12-16
+    /// a phone ended up sending four copies of one voice.
+    private func restoreMicrophone() {
+        let old = Set(micTracksAtDrop.map(\.sid))
+        let returns = micTracksAtDrop.contains { !$0.isMuted } // the SDK leaves a muted track down
+        micTracksAtDrop = []
+        micRestoreTask?.cancel()
+        micRestoreTask = Task { [weak self] in
+            let deadline = Date().addingTimeInterval(10)
+            while let self, !Task.isCancelled, self.room.connectionState == .connected {
+                let now = self.room.localParticipant.localAudioTracks
+                if !now.contains(where: { old.contains($0.sid) }), !returns || !now.isEmpty { break }
+                if Date() > deadline {
+                    self.log.error("The microphone was not published again within 10 s of reconnecting")
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.micRestoreTask = nil
+            self.dropExtraMicrophones()
+            self.applyMicState()
+        }
+    }
+
+    private func stopRestoringMicrophone() {
+        micRestoreTask?.cancel()
+        micRestoreTask = nil
+    }
+
+    /// One person, one track. A safety net: any more are copies of the same voice.
+    private func dropExtraMicrophones() {
+        guard micRestoreTask == nil else { return }
+        let tracks = room.localParticipant.localAudioTracks
+        guard tracks.count > 1, let keep = tracks.first(where: { !$0.isMuted }) ?? tracks.first else { return }
+        log.error("The microphone was published \(tracks.count) times. Keeping one")
+        let me = room.localParticipant, log = log
+        Task {
+            for extra in tracks where extra.sid != keep.sid {
+                do { try await me.unpublish(publication: extra) } catch {
+                    log.error("An extra microphone track would not go: \(String(describing: error))")
+                }
+            }
+        }
     }
 
     private func gateReported(_ report: MicGate.Report) {
@@ -1225,23 +1285,23 @@ final class Intercom: NSObject, ObservableObject {
             scheduleRetry()
         case .reconnecting:
             reconnecting(true)
-        case .connected:
-            reconnecting(false)
-        default:
+        default: // the end of a reconnect comes with its mode, in didCompleteReconnectWithMode
             break
         }
     }
 
-    private func reconnecting(_ isReconnecting: Bool) {
+    private func reconnecting(_ isReconnecting: Bool, mode: ReconnectMode = .quick) {
         if isReconnecting, phase == .connected {
+            stopRestoringMicrophone()
+            micTracksAtDrop = room.localParticipant.localAudioTracks
             log.error("The link dropped; reconnecting. Link quality was \(String(describing: quality))")
             phase = .reconnecting
             stateChanged()
-        } else if !isReconnecting, phase == .reconnecting {
-            log.info("The link is back")
+        } else if !isReconnecting, phase == .reconnecting, room.connectionState == .connected {
+            log.info("The link is back, \(mode == .full ? "after starting over" : "resumed")")
             phase = .connected
             lastGateReport = Date()
-            applyMicState()
+            if mode == .full { restoreMicrophone() } else { applyMicState() }
             stateChanged()
         }
     }
@@ -1259,8 +1319,12 @@ extension Intercom: RoomDelegate {
         Task { @MainActor in self.reconnecting(true) }
     }
 
-    nonisolated func room(_: Room, didCompleteReconnectWithMode _: ReconnectMode) {
-        Task { @MainActor in self.reconnecting(false) }
+    nonisolated func room(_: Room, didCompleteReconnectWithMode mode: ReconnectMode) {
+        Task { @MainActor in self.reconnecting(false, mode: mode) }
+    }
+
+    nonisolated func room(_: Room, participant _: LocalParticipant, didPublishTrack _: LocalTrackPublication) {
+        Task { @MainActor in self.dropExtraMicrophones() }
     }
 
     nonisolated func room(_: Room, participantDidConnect _: RemoteParticipant) {
