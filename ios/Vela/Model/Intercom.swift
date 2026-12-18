@@ -928,12 +928,13 @@ final class Intercom: NSObject, ObservableObject {
     private func audioEngineStopped() {
         guard keepsAudioAlive, wantedBoat != nil else { return }
         let log = log
-        Task.detached {
+        Task.detached { [weak self] in
             // The engine also stops for a moment whenever it is rearranged. Leave that alone.
             guard !AudioManager.shared.isEngineRunning else { return }
             do {
                 try AudioManager.shared.startLocalRecording()
                 log.info("The audio engine stopped. Started it again to stay ready: engine \(AudioManager.shared.isEngineRunning ? "running" : "stopped")")
+                await self?.matchSystemMute("the audio engine was started again")
             } catch {
                 log.error("The audio engine stopped and would not start again: \(String(describing: error))")
             }
@@ -1005,7 +1006,33 @@ final class Intercom: NSObject, ObservableObject {
     private func applyMicState() {
         // While the track is being put back, only the gate mutes. This runs again once it is back.
         guard room.connectionState == .connected, !isMicUnavailable, micRestoreTask == nil else { return }
-        Task { try? await room.localParticipant.setMicrophone(enabled: !self.isMuted || self.isAsking, publishOptions: self.micPublishOptions) }
+        Task {
+            try? await room.localParticipant.setMicrophone(enabled: !self.isMuted || self.isAsking, publishOptions: self.micPublishOptions)
+            self.matchSystemMute("the microphone was set")
+        }
+    }
+
+    /// Makes iOS's own microphone mute agree with the wanted one.
+    ///
+    /// The SDK (2.19.0) sets it when a published track is muted or unmuted. It is lost when the
+    /// audio engine is started again with no track to go by: after a long dropout the SDK leaves a
+    /// muted track down, and Vela restarts the engine to stay awake. The engine then runs unmuted,
+    /// and iOS stops saying when a muted person speaks. On 2026-12-17 a phone stayed muted for
+    /// 1 h 43 min after a dropout with no reminder. Nothing was sent: the track was down.
+    private func matchSystemMute(_ why: String) {
+        guard hasStarted, !isMicUnavailable else { return }
+        let wanted = isMuted && !isAsking
+        let log = log
+        Task.detached {
+            guard AudioManager.shared.isEngineRunning, AudioManager.shared.isMicrophoneMuted != wanted else { return }
+            AudioManager.shared.isMicrophoneMuted = wanted
+            let now = AudioManager.shared.isMicrophoneMuted
+            if now == wanted {
+                log.info("Set the system's microphone mute \(wanted ? "on" : "off"): \(why)")
+            } else {
+                log.error("The system's microphone mute would not go \(wanted ? "on" : "off"): \(why)")
+            }
+        }
     }
 
     /// Waits for the SDK to finish publishing the microphone again after a full reconnect, then
